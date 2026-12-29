@@ -3,13 +3,16 @@ import {
   AlertTriangle,
   Archive,
   CheckCircle2,
+  Cloud,
   CloudDownload,
   GitBranch,
   HardDrive,
+  KeyRound,
   Link2,
   Lock,
   Plus,
   RefreshCw,
+  ScanSearch,
   Server,
   ShieldAlert,
   ShieldCheck,
@@ -20,7 +23,10 @@ import {
 import { api, isTauriRuntime } from "../../ipc/commands";
 import type {
   BackupReportDto,
+  CloudOAuthStatusDto,
   ConflictPolicyDto,
+  DefaultICloudPathResultDto,
+  ICloudDiagnosticsReportDto,
   LockGuaranteeDto,
   ProjectSyncBindingDto,
   ProviderHealthResultDto,
@@ -48,11 +54,25 @@ const PROVIDER_KIND_LABELS: Record<ProviderKindDto, string> = {
   nas: "Local NAS / Network Share",
   github: "GitHub Repository",
   gitlab: "GitLab Repository",
-  google_drive: "Google Drive (Phase 7)",
-  onedrive: "Microsoft OneDrive (Phase 7)",
-  icloud_drive: "Apple iCloud Drive (Phase 7)",
-  dropbox: "Dropbox (Phase 7)",
+  google_drive: "Google Drive",
+  onedrive: "Microsoft OneDrive",
+  icloud_drive: "Apple iCloud Drive",
+  dropbox: "Dropbox",
 };
+
+function isOAuthCloudProvider(kind: ProviderKindDto): boolean {
+  return (
+    kind === "google_drive" || kind === "onedrive" || kind === "dropbox"
+  );
+}
+
+function formatSizeLimit(bytes: number | null): string | null {
+  if (!bytes) return null;
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(0)} GiB max/file`;
+  }
+  return `${Math.round(bytes / (1024 * 1024))} MiB max/file`;
+}
 
 function lockBadge(guarantee: LockGuaranteeDto) {
   switch (guarantee) {
@@ -131,6 +151,22 @@ export function SyncCenterModal({
   const [provGlProject, setProvGlProject] = useState("");
   const [provGlBranch, setProvGlBranch] = useState("main");
   const [provGlBasePath, setProvGlBasePath] = useState("");
+  // Cloud provider fields (Phase 7: Google Drive, OneDrive, Dropbox, iCloud Drive)
+  const [provOAuthClientId, setProvOAuthClientId] = useState("");
+  const [provOAuthClientSecret, setProvOAuthClientSecret] = useState("");
+  const [provCloudFolder, setProvCloudFolder] = useState("ApiOTeam");
+  const [provGDriveParentId, setProvGDriveParentId] = useState("root");
+  const [provOneDriveTenant, setProvOneDriveTenant] = useState("common");
+  const [provOneDriveAppFolder, setProvOneDriveAppFolder] = useState(true);
+  const [icloudInfo, setIcloudInfo] =
+    useState<DefaultICloudPathResultDto | null>(null);
+  const [oauthStatusMap, setOauthStatusMap] = useState<
+    Record<string, CloudOAuthStatusDto>
+  >({});
+  const [icloudDiagMap, setIcloudDiagMap] = useState<
+    Record<string, ICloudDiagnosticsReportDto>
+  >({});
+
   const [provToken, setProvToken] = useState("");
   const [healthMap, setHealthMap] = useState<
     Record<string, ProviderHealthResultDto>
@@ -146,14 +182,16 @@ export function SyncCenterModal({
   const loadAll = async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [provs, binds, confs] = await Promise.all([
+      const [provs, binds, confs, icloudDef] = await Promise.all([
         api.listStorageProviders(),
         api.listProjectSyncBindings(),
         api.listProjectConflicts(null, false),
+        api.defaultICloudDrivePath().catch(() => null),
       ]);
       setProviders(provs);
       setBindings(binds);
       setConflicts(confs);
+      if (icloudDef) setIcloudInfo(icloudDef);
       if (!bindProviderId && provs.length > 0) {
         setBindProviderId(provs[0].id);
         setRemoteInspectProviderId(provs[0].id);
@@ -161,6 +199,24 @@ export function SyncCenterModal({
       if (!selectedConflictId && confs.length > 0) {
         setSelectedConflictId(confs[0].id);
       }
+      // Load OAuth token status for any configured cloud OAuth providers
+      const statusEntries = await Promise.all(
+        provs
+          .filter((p) => isOAuthCloudProvider(p.provider_type))
+          .map(async (p) => {
+            try {
+              const st = await api.getProviderOAuth2Status(p.id);
+              return [p.id, st] as const;
+            } catch {
+              return null;
+            }
+          }),
+      );
+      const nextOAuth: Record<string, CloudOAuthStatusDto> = {};
+      for (const entry of statusEntries) {
+        if (entry) nextOAuth[entry[0]] = entry[1];
+      }
+      setOauthStatusMap(nextOAuth);
     } catch (err) {
       setError(String(err));
     }
@@ -209,6 +265,12 @@ export function SyncCenterModal({
     setProvGlProject("");
     setProvGlBranch("main");
     setProvGlBasePath("");
+    setProvOAuthClientId("");
+    setProvOAuthClientSecret("");
+    setProvCloudFolder("ApiOTeam");
+    setProvGDriveParentId("root");
+    setProvOneDriveTenant("common");
+    setProvOneDriveAppFolder(true);
     setProvToken("");
   };
 
@@ -257,6 +319,38 @@ export function SyncCenterModal({
         base_path: provGlBasePath.trim(),
         use_oauth_bearer: false,
       };
+    } else if (provType === "google_drive") {
+      configObj = {
+        client_id: provOAuthClientId.trim(),
+        client_secret: provOAuthClientSecret.trim() || null,
+        root_folder_id: provGDriveParentId.trim() || "root",
+        root_folder_name: provCloudFolder.trim() || "ApiOTeam",
+      };
+    } else if (provType === "onedrive") {
+      configObj = {
+        client_id: provOAuthClientId.trim(),
+        tenant_id: provOneDriveTenant.trim() || "common",
+        use_app_folder: provOneDriveAppFolder,
+        base_path: provCloudFolder.trim() || "ApiOTeam",
+      };
+    } else if (provType === "dropbox") {
+      const folder = provCloudFolder.trim();
+      configObj = {
+        client_id: provOAuthClientId.trim(),
+        base_path: folder
+          ? folder.startsWith("/")
+            ? folder
+            : `/${folder}`
+          : "/ApiOTeam",
+      };
+    } else if (provType === "icloud_drive") {
+      const targetFolder =
+        provRootPath.trim() || icloudInfo?.default_path || "";
+      if (!targetFolder) {
+        setError("iCloud Drive synced folder path is required.");
+        return;
+      }
+      configObj = { folder_path: targetFolder };
     }
 
     setBusy(true);
@@ -276,8 +370,44 @@ export function SyncCenterModal({
       setBindProviderId(saved.id);
       resetProviderForm();
       setInfoMsg(
-        `Saved storage provider "${saved.name}"${saved.credential_ref ? " (token stored securely in OS Keyring)" : ""}.`,
+        `Saved storage provider "${saved.name}"${saved.credential_ref ? " (credentials stored securely in OS Keyring)" : ""}.`,
       );
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartOAuthPkce = async (providerId: string, name: string) => {
+    if (!isTauriRuntime()) return;
+    setBusy(true);
+    setError(null);
+    setInfoMsg(
+      `Opening browser for ${name} OAuth 2.0 PKCE sign-in (waiting on 127.0.0.1 loopback callback)...`,
+    );
+    try {
+      const status = await api.startProviderOAuth2Pkce(providerId);
+      setOauthStatusMap((prev) => ({ ...prev, [providerId]: status }));
+      await loadAll();
+      setInfoMsg(
+        `Connected "${name}" via OAuth 2.0 PKCE${status.has_refresh_token ? " with automatic token refresh" : ""} (stored in OS Keyring).`,
+      );
+    } catch (err) {
+      setError(String(err));
+      setInfoMsg(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleScanICloud = async (providerId: string) => {
+    if (!isTauriRuntime()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const diag = await api.scanICloudConflicts(providerId);
+      setIcloudDiagMap((prev) => ({ ...prev, [providerId]: diag }));
     } catch (err) {
       setError(String(err));
     } finally {
@@ -924,16 +1054,28 @@ export function SyncCenterModal({
                     const badge = health
                       ? lockBadge(health.capabilities.lock_guarantee)
                       : null;
+                    const limitLabel = health
+                      ? formatSizeLimit(
+                          health.capabilities.max_single_upload_bytes,
+                        )
+                      : null;
+                    const oauthStatus = oauthStatusMap[p.id];
+                    const icloudDiag = icloudDiagMap[p.id];
+                    const isCloud =
+                      isOAuthCloudProvider(p.provider_type) ||
+                      p.provider_type === "icloud_drive";
                     return (
                       <div
                         key={p.id}
                         className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             {p.provider_type === "github" ||
                             p.provider_type === "gitlab" ? (
                               <GitBranch className="h-4 w-4 text-[var(--accent)]" />
+                            ) : isCloud ? (
+                              <Cloud className="h-4 w-4 text-[var(--accent)]" />
                             ) : (
                               <HardDrive className="h-4 w-4 text-[var(--accent)]" />
                             )}
@@ -949,8 +1091,41 @@ export function SyncCenterModal({
                                 <Lock className="h-3 w-3" /> OS Keyring
                               </span>
                             )}
+                            {oauthStatus?.has_token && (
+                              <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300">
+                                {oauthStatus.has_refresh_token
+                                  ? "OAuth Connected (Auto-Refresh)"
+                                  : "Token Active"}
+                              </span>
+                            )}
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isOAuthCloudProvider(p.provider_type) && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  handleStartOAuthPkce(p.id, p.name)
+                                }
+                                className="flex items-center gap-1 rounded border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-text)] hover:opacity-90"
+                              >
+                                <KeyRound className="h-3 w-3" />
+                                {oauthStatus?.has_token
+                                  ? "Reconnect OAuth"
+                                  : "Sign In (OAuth PKCE)"}
+                              </button>
+                            )}
+                            {p.provider_type === "icloud_drive" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleScanICloud(p.id)}
+                                className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                              >
+                                <ScanSearch className="h-3 w-3" /> Scan
+                                Conflicts
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={busy}
@@ -992,6 +1167,11 @@ export function SyncCenterModal({
                                   {badge.label}
                                 </span>
                               )}
+                              {limitLabel && (
+                                <span className="font-mono-tabular rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                                  {limitLabel}
+                                </span>
+                              )}
                               {health.capabilities
                                 .supports_atomic_batch_commit && (
                                 <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px]">
@@ -1002,6 +1182,37 @@ export function SyncCenterModal({
                             <p className="text-[10px] text-[var(--text-muted)]">
                               {health.capabilities.limitation_notes}
                             </p>
+                          </div>
+                        )}
+
+                        {icloudDiag && (
+                          <div className="mt-2 space-y-1 rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[11px]">
+                            <div className="font-semibold text-amber-800 dark:text-amber-200">
+                              iCloud Drive Diagnostics:{" "}
+                              {icloudDiag.conflict_copies.length} conflict
+                              cop(ies), {icloudDiag.evicted_placeholders.length}{" "}
+                              un-downloaded .icloud stub(s)
+                            </div>
+                            <p className="text-[10px] text-[var(--text-muted)]">
+                              {icloudDiag.platform_notice}
+                            </p>
+                            {icloudDiag.conflict_copies.map((art) => (
+                              <div
+                                key={art.relative_path}
+                                className="font-mono-tabular text-[10px] text-rose-700 dark:text-rose-300"
+                              >
+                                Conflict Copy: {art.relative_path}
+                              </div>
+                            ))}
+                            {icloudDiag.evicted_placeholders.map((art) => (
+                              <div
+                                key={art.relative_path}
+                                className="font-mono-tabular text-[10px] text-amber-700 dark:text-amber-300"
+                              >
+                                Evicted Stub (download via Finder/Explorer):{" "}
+                                {art.relative_path}
+                              </div>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -1025,7 +1236,7 @@ export function SyncCenterModal({
                     <input
                       value={provName}
                       onChange={(e) => setProvName(e.target.value)}
-                      placeholder="e.g. Office NAS / GitHub Team Repo"
+                      placeholder="e.g. Office NAS / Google Drive / GitHub"
                       className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 outline-none focus:border-[var(--accent)]"
                     />
                   </label>
@@ -1037,9 +1248,17 @@ export function SyncCenterModal({
                     <select
                       aria-label="Provider type"
                       value={provType}
-                      onChange={(e) =>
-                        setProvType(e.target.value as ProviderKindDto)
-                      }
+                      onChange={(e) => {
+                        const next = e.target.value as ProviderKindDto;
+                        setProvType(next);
+                        if (
+                          next === "icloud_drive" &&
+                          !provRootPath &&
+                          icloudInfo?.default_path
+                        ) {
+                          setProvRootPath(icloudInfo.default_path);
+                        }
+                      }}
                       className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
                     >
                       <option value="local_fs">Local Filesystem</option>
@@ -1047,6 +1266,16 @@ export function SyncCenterModal({
                       <option value="github">GitHub (PAT / Enterprise)</option>
                       <option value="gitlab">
                         GitLab (gitlab.com / Self-Hosted)
+                      </option>
+                      <option value="google_drive">
+                        Google Drive (OAuth 2.0 PKCE)
+                      </option>
+                      <option value="onedrive">
+                        Microsoft OneDrive (OAuth 2.0 PKCE)
+                      </option>
+                      <option value="dropbox">Dropbox (OAuth 2.0 PKCE)</option>
+                      <option value="icloud_drive">
+                        Apple iCloud Drive (Synced Folder)
                       </option>
                     </select>
                   </label>
@@ -1215,6 +1444,234 @@ export function SyncCenterModal({
                         value={provToken}
                         onChange={(e) => setProvToken(e.target.value)}
                         placeholder="glpat-..."
+                        className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {provType === "google_drive" && (
+                  <div className="space-y-2.5">
+                    <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-200">
+                      <strong>Google Drive (Optimistic CAS):</strong> Uses your
+                      own Google Cloud Desktop OAuth Client ID (BYO App,
+                      ADR-006) + Drive v3 <code>If-Match</code> and automatic
+                      duplicate-lock race detection. Save the provider, then
+                      click <strong>Sign In (OAuth PKCE)</strong> above.
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Google OAuth Client ID (BYO)
+                        </span>
+                        <input
+                          value={provOAuthClientId}
+                          onChange={(e) => setProvOAuthClientId(e.target.value)}
+                          placeholder="123456-abc.apps.googleusercontent.com"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          OAuth Client Secret (optional for Desktop apps)
+                        </span>
+                        <input
+                          type="password"
+                          value={provOAuthClientSecret}
+                          onChange={(e) =>
+                            setProvOAuthClientSecret(e.target.value)
+                          }
+                          placeholder="GOCSPX-..."
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Folder Name in Google Drive
+                        </span>
+                        <input
+                          value={provCloudFolder}
+                          onChange={(e) => setProvCloudFolder(e.target.value)}
+                          placeholder="ApiOTeam"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Parent Folder ID (default: root)
+                        </span>
+                        <input
+                          value={provGDriveParentId}
+                          onChange={(e) =>
+                            setProvGDriveParentId(e.target.value)
+                          }
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="block sm:col-span-2">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Or Paste Direct Access Token (optional, stored in OS
+                          Keyring)
+                        </span>
+                        <input
+                          type="password"
+                          value={provToken}
+                          onChange={(e) => setProvToken(e.target.value)}
+                          placeholder="Leave empty to use Sign In (OAuth PKCE)"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {provType === "onedrive" && (
+                  <div className="space-y-2.5">
+                    <div className="rounded border border-emerald-500/30 bg-emerald-500/10 p-2 text-[11px] text-emerald-800 dark:text-emerald-200">
+                      <strong>Microsoft OneDrive (Strong Exclusive Lock):</strong>{" "}
+                      Uses Microsoft Graph API{" "}
+                      <code>conflictBehavior=fail</code> and{" "}
+                      <code>If-Match</code> eTag CAS. Configure your Microsoft
+                      Entra App Client ID (redirect URI:{" "}
+                      <code>http://127.0.0.1</code>) and click{" "}
+                      <strong>Sign In (OAuth PKCE)</strong> after saving.
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Microsoft Entra / Azure Client ID (BYO)
+                        </span>
+                        <input
+                          value={provOAuthClientId}
+                          onChange={(e) => setProvOAuthClientId(e.target.value)}
+                          placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Tenant ID (common / consumers / org-id)
+                        </span>
+                        <input
+                          value={provOneDriveTenant}
+                          onChange={(e) =>
+                            setProvOneDriveTenant(e.target.value)
+                          }
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Folder Path in OneDrive
+                        </span>
+                        <input
+                          value={provCloudFolder}
+                          onChange={(e) => setProvCloudFolder(e.target.value)}
+                          placeholder="ApiOTeam"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="flex items-center gap-2 self-end pb-1.5 text-[11px] text-[var(--text-secondary)]">
+                        <input
+                          type="checkbox"
+                          checked={provOneDriveAppFolder}
+                          onChange={(e) =>
+                            setProvOneDriveAppFolder(e.target.checked)
+                          }
+                        />
+                        Use isolated App Folder (recommended)
+                      </label>
+                      <label className="block sm:col-span-2">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Or Paste Direct Access Token (optional, stored in OS
+                          Keyring)
+                        </span>
+                        <input
+                          type="password"
+                          value={provToken}
+                          onChange={(e) => setProvToken(e.target.value)}
+                          placeholder="Leave empty to use Sign In (OAuth PKCE)"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {provType === "dropbox" && (
+                  <div className="space-y-2.5">
+                    <div className="rounded border border-emerald-500/30 bg-emerald-500/10 p-2 text-[11px] text-emerald-800 dark:text-emerald-200">
+                      <strong>Dropbox API v2 (Strong Exclusive Lock):</strong>{" "}
+                      Uses native <code>WriteMode::Add</code> and{" "}
+                      <code>rev</code>-based Compare-And-Swap. Enter your
+                      Dropbox App Key (BYO App) and click{" "}
+                      <strong>Sign In (OAuth PKCE)</strong> after saving.
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Dropbox App Key / Client ID (BYO)
+                        </span>
+                        <input
+                          value={provOAuthClientId}
+                          onChange={(e) => setProvOAuthClientId(e.target.value)}
+                          placeholder="your-dropbox-app-key"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Dropbox Folder Path
+                        </span>
+                        <input
+                          value={provCloudFolder}
+                          onChange={(e) => setProvCloudFolder(e.target.value)}
+                          placeholder="/ApiOTeam"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                      <label className="block sm:col-span-2">
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Or Paste Direct Access Token (optional, stored in OS
+                          Keyring)
+                        </span>
+                        <input
+                          type="password"
+                          value={provToken}
+                          onChange={(e) => setProvToken(e.target.value)}
+                          placeholder="Leave empty to use Sign In (OAuth PKCE)"
+                          className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {provType === "icloud_drive" && (
+                  <div className="space-y-2.5">
+                    <div className="rounded border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-800 dark:text-rose-200">
+                      <strong>
+                        Apple iCloud Drive Notice (Best-Effort Eventual Lock):
+                      </strong>{" "}
+                      Apple provides no cross-platform REST CAS API. iCloud
+                      Drive syncs asynchronously across devices, so two offline
+                      devices can edit independently until iCloud reconciles.
+                      ApiOTeam automatically scans for conflict copies (
+                      <code>* 2.json</code>, <code>* (conflict)*</code>) and{" "}
+                      <code>.icloud</code> stubs.{" "}
+                      {icloudInfo?.platform_notice ?? ""}
+                    </div>
+                    <label className="block">
+                      <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                        iCloud Drive Synced Folder Path
+                      </span>
+                      <input
+                        value={provRootPath}
+                        onChange={(e) => setProvRootPath(e.target.value)}
+                        placeholder={
+                          icloudInfo?.default_path ??
+                          "~/Library/Mobile Documents/com~apple~CloudDocs/ApiOTeam"
+                        }
                         className="font-mono-tabular w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5"
                       />
                     </label>

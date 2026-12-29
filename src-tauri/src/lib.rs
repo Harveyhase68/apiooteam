@@ -693,6 +693,10 @@ pub fn run() {
             sync_commands::backup_project_now,
             sync_commands::list_project_conflicts,
             sync_commands::resolve_sync_conflict,
+            sync_commands::default_icloud_drive_path,
+            sync_commands::start_provider_oauth2_pkce,
+            sync_commands::get_provider_oauth2_status,
+            sync_commands::scan_icloud_conflicts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ApiOTeam");

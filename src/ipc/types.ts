@@ -651,4 +651,35 @@ export type ConflictResolutionDto =
   | { strategy: "custom_merged"; merged_payload_json: string }
   | { strategy: "keep_both" };
 
+// =============================================================================
+// Phase 7: Cloud Providers OAuth 2.0 PKCE & iCloud Drive Diagnostics
+// =============================================================================
+
+export interface CloudOAuthStatusDto {
+  has_token: boolean;
+  has_refresh_token: boolean;
+  expires_at: string | null;
+  is_expired: boolean;
+}
+
+export interface DefaultICloudPathResultDto {
+  default_path: string | null;
+  platform_supported: boolean;
+  platform_notice: string;
+}
+
+export interface ICloudConflictArtifactDto {
+  relative_path: string;
+  kind: "conflict_copy" | "evicted_placeholder";
+  suggested_original_name: string | null;
+}
+
+export interface ICloudDiagnosticsReportDto {
+  folder_path: string;
+  platform_supported: boolean;
+  platform_notice: string;
+  conflict_copies: ICloudConflictArtifactDto[];
+  evicted_placeholders: ICloudConflictArtifactDto[];
+}
+
 

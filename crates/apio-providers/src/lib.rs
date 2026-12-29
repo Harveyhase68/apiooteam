@@ -1,14 +1,41 @@
-//! Concrete StorageProvider implementations for ApiOTeam (Phase 6 Batch 1: Local FS, NAS, GitHub, GitLab).
+//! Concrete StorageProvider implementations for ApiOTeam (all 8 providers:
+//! Local FS, NAS, GitHub, GitLab, Google Drive, Microsoft OneDrive, Apple iCloud Drive, Dropbox).
 
+pub mod dropbox;
 pub mod github;
 pub mod gitlab;
+pub mod google_drive;
+pub mod icloud_drive;
 pub mod local_fs;
 pub mod nas;
+pub mod oauth;
+pub mod onedrive;
 
+#[cfg(test)]
+mod cloud_tests;
+
+pub use dropbox::{
+    DEFAULT_DROPBOX_API_URL, DEFAULT_DROPBOX_CONTENT_URL, DROPBOX_MAX_SINGLE_UPLOAD_BYTES,
+    DropboxConfig, DropboxProvider,
+};
 pub use github::{DEFAULT_GITHUB_API_URL, GITHUB_MAX_BLOB_BYTES, GitHubConfig, GitHubProvider};
 pub use gitlab::{DEFAULT_GITLAB_BASE_URL, GitLabConfig, GitLabProvider};
+pub use google_drive::{
+    DEFAULT_GDRIVE_API_URL, DEFAULT_GDRIVE_UPLOAD_URL, GoogleDriveConfig, GoogleDriveProvider,
+};
+pub use icloud_drive::{
+    ICloudArtifactKind, ICloudConflictArtifact, ICloudDiagnosticsReport, ICloudDriveConfig,
+    ICloudDriveProvider, classify_icloud_artifact, default_icloud_drive_folder,
+};
 pub use local_fs::{LocalFsConfig, LocalFsProvider};
 pub use nas::{NasConfig, NasProvider};
+pub use oauth::{
+    CloudOAuthProfile, CloudOAuthStatus, CloudOAuthTokenBundle, CloudTokenSource,
+    inspect_oauth_token_status, run_oauth2_pkce_flow,
+};
+pub use onedrive::{
+    DEFAULT_GRAPH_API_URL, ONEDRIVE_SIMPLE_UPLOAD_LIMIT, OneDriveConfig, OneDriveProvider,
+};
 
 use apio_domain::{SecretRef, SecretScope};
 use apio_secrets::SecretStore;
@@ -21,9 +48,9 @@ use std::sync::Arc;
 /// and resolves any credential reference securely through `SecretStore` (OS Keyring).
 pub fn build_storage_provider(
     record: &StorageProviderRecord,
-    secrets: &dyn SecretStore,
+    secrets: Arc<dyn SecretStore>,
 ) -> Result<Arc<dyn StorageProvider>, ProviderError> {
-    let token = if let Some(ref cred_key) = record.credential_ref {
+    let raw_secret = if let Some(ref cred_key) = record.credential_ref {
         let sref = SecretRef::new(SecretScope::StorageProvider, cred_key.clone());
         secrets
             .get(&sref)
@@ -66,7 +93,7 @@ pub fn build_storage_provider(
             Ok(Arc::new(GitHubProvider::new(
                 record.id.clone(),
                 cfg,
-                token,
+                raw_secret,
             )?))
         }
         ProviderKind::Gitlab => {
@@ -78,13 +105,104 @@ pub fn build_storage_provider(
             Ok(Arc::new(GitLabProvider::new(
                 record.id.clone(),
                 cfg,
-                token,
+                raw_secret,
             )?))
         }
-        ProviderKind::GoogleDrive
-        | ProviderKind::Onedrive
-        | ProviderKind::IcloudDrive
-        | ProviderKind::Dropbox => Err(ProviderError::UnsupportedOperation),
+        ProviderKind::GoogleDrive => {
+            let cfg: GoogleDriveConfig = serde_json::from_str(&record.config_json)
+                .map_err(|e| ProviderError::InvalidPath {
+                    path: record.name.clone(),
+                    reason: format!("invalid google_drive config: {e}"),
+                })?;
+            let tokens = Arc::new(CloudTokenSource::from_raw_secret(
+                &raw_secret,
+                record.credential_ref.clone(),
+                Some(secrets),
+            ));
+            Ok(Arc::new(GoogleDriveProvider::new(
+                record.id.clone(),
+                cfg,
+                tokens,
+            )?))
+        }
+        ProviderKind::Onedrive => {
+            let cfg: OneDriveConfig = serde_json::from_str(&record.config_json)
+                .map_err(|e| ProviderError::InvalidPath {
+                    path: record.name.clone(),
+                    reason: format!("invalid onedrive config: {e}"),
+                })?;
+            let tokens = Arc::new(CloudTokenSource::from_raw_secret(
+                &raw_secret,
+                record.credential_ref.clone(),
+                Some(secrets),
+            ));
+            Ok(Arc::new(OneDriveProvider::new(
+                record.id.clone(),
+                cfg,
+                tokens,
+            )?))
+        }
+        ProviderKind::Dropbox => {
+            let cfg: DropboxConfig = serde_json::from_str(&record.config_json)
+                .map_err(|e| ProviderError::InvalidPath {
+                    path: record.name.clone(),
+                    reason: format!("invalid dropbox config: {e}"),
+                })?;
+            let tokens = Arc::new(CloudTokenSource::from_raw_secret(
+                &raw_secret,
+                record.credential_ref.clone(),
+                Some(secrets),
+            ));
+            Ok(Arc::new(DropboxProvider::new(
+                record.id.clone(),
+                cfg,
+                tokens,
+            )?))
+        }
+        ProviderKind::IcloudDrive => {
+            let cfg: ICloudDriveConfig = serde_json::from_str(&record.config_json)
+                .map_err(|e| ProviderError::InvalidPath {
+                    path: record.name.clone(),
+                    reason: format!("invalid icloud_drive config: {e}"),
+                })?;
+            Ok(Arc::new(ICloudDriveProvider::new(
+                record.id.clone(),
+                &cfg.folder_path,
+            )))
+        }
+    }
+}
+
+/// Builds the OAuth 2.0 PKCE profile for cloud providers supporting interactive OAuth sign-in.
+pub fn oauth_profile_for_record(
+    record: &StorageProviderRecord,
+) -> Result<CloudOAuthProfile, ProviderError> {
+    match record.provider_type {
+        ProviderKind::GoogleDrive => {
+            let cfg: GoogleDriveConfig = serde_json::from_str(&record.config_json)
+                .map_err(|e| ProviderError::InvalidPath {
+                    path: record.name.clone(),
+                    reason: e.to_string(),
+                })?;
+            Ok(cfg.oauth_profile())
+        }
+        ProviderKind::Onedrive => {
+            let cfg: OneDriveConfig = serde_json::from_str(&record.config_json)
+                .map_err(|e| ProviderError::InvalidPath {
+                    path: record.name.clone(),
+                    reason: e.to_string(),
+                })?;
+            Ok(cfg.oauth_profile())
+        }
+        ProviderKind::Dropbox => {
+            let cfg: DropboxConfig = serde_json::from_str(&record.config_json)
+                .map_err(|e| ProviderError::InvalidPath {
+                    path: record.name.clone(),
+                    reason: e.to_string(),
+                })?;
+            Ok(cfg.oauth_profile())
+        }
+        _ => Err(ProviderError::UnsupportedOperation),
     }
 }
 

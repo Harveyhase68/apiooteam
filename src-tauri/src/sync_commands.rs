@@ -1,6 +1,10 @@
 use crate::AppState;
 use apio_domain::{ProjectId, RepositoryId, SecretRef, SecretScope};
-use apio_providers::build_storage_provider;
+use apio_providers::{
+    CloudOAuthStatus, ICloudDiagnosticsReport, ICloudDriveConfig, ICloudDriveProvider,
+    build_storage_provider, default_icloud_drive_folder, inspect_oauth_token_status,
+    oauth_profile_for_record, run_oauth2_pkce_flow,
+};
 use apio_repo_format::RepositoryManifest;
 use apio_storage_sqlite::{
     ConflictPolicy, ProjectSyncBindingRecord, ProviderKind, ProviderMode, ResponseExportScope,
@@ -12,6 +16,7 @@ use apio_sync::{
 use chrono::Utc;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
@@ -123,7 +128,7 @@ pub async fn test_storage_provider(
         .get_storage_provider(&id)
         .map_err(|e| e.to_string())?;
     let provider =
-        build_storage_provider(&record, state.secrets.as_ref()).map_err(|e| e.to_string())?;
+        build_storage_provider(&record, Arc::clone(&state.secrets)).map_err(|e| e.to_string())?;
     let capabilities = provider.capabilities();
     match provider.health_check().await {
         Ok(()) => Ok(ProviderHealthResult {
@@ -223,7 +228,7 @@ pub async fn list_remote_repository_projects(
         .get_storage_provider(&provider_id)
         .map_err(|e| e.to_string())?;
     let provider =
-        build_storage_provider(&record, state.secrets.as_ref()).map_err(|e| e.to_string())?;
+        build_storage_provider(&record, Arc::clone(&state.secrets)).map_err(|e| e.to_string())?;
     SyncEngine::list_remote_projects(
         provider.as_ref(),
         remote_root_path.as_deref().unwrap_or(""),
@@ -245,7 +250,7 @@ pub async fn pull_remote_project_now(
         .get_storage_provider(&provider_id)
         .map_err(|e| e.to_string())?;
     let provider =
-        build_storage_provider(&record, state.secrets.as_ref()).map_err(|e| e.to_string())?;
+        build_storage_provider(&record, Arc::clone(&state.secrets)).map_err(|e| e.to_string())?;
     let root = remote_root_path.unwrap_or_default();
 
     let repo_id = SyncEngine::list_remote_projects(provider.as_ref(), &root)
@@ -308,7 +313,7 @@ pub async fn sync_project_now(
         );
     }
 
-    let provider = build_storage_provider(&provider_record, state.secrets.as_ref())
+    let provider = build_storage_provider(&provider_record, Arc::clone(&state.secrets))
         .map_err(|e| e.to_string())?;
 
     let client_label = std::env::var("COMPUTERNAME")
@@ -354,7 +359,7 @@ pub async fn backup_project_now(
         .get_storage_provider(&provider_id)
         .map_err(|e| e.to_string())?;
     let provider =
-        build_storage_provider(&record, state.secrets.as_ref()).map_err(|e| e.to_string())?;
+        build_storage_provider(&record, Arc::clone(&state.secrets)).map_err(|e| e.to_string())?;
 
     let scope = match include_responses.as_deref() {
         Some("saved_examples_only") => ResponseExportScope::SavedExamplesOnly,
@@ -395,4 +400,94 @@ pub fn resolve_sync_conflict(
 ) -> Result<SyncConflictRecord, String> {
     SyncEngine::resolve_conflict(&state.db, &conflict_id, resolution, state.client_id)
         .map_err(|e| e.to_string())
+}
+
+// =============================================================================
+// Phase 7: Cloud Provider OAuth 2.0 PKCE & iCloud Drive Diagnostics
+// =============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DefaultICloudPathResult {
+    pub default_path: Option<String>,
+    pub platform_supported: bool,
+    pub platform_notice: String,
+}
+
+#[tauri::command]
+pub fn default_icloud_drive_path() -> DefaultICloudPathResult {
+    let (default_path, platform_supported, platform_notice) = default_icloud_drive_folder();
+    DefaultICloudPathResult {
+        default_path,
+        platform_supported,
+        platform_notice,
+    }
+}
+
+#[tauri::command]
+pub async fn start_provider_oauth2_pkce(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<CloudOAuthStatus, String> {
+    let mut record = state
+        .db
+        .get_storage_provider(&provider_id)
+        .map_err(|e| e.to_string())?;
+    let profile = oauth_profile_for_record(&record).map_err(|e| e.to_string())?;
+    let key = record
+        .credential_ref
+        .clone()
+        .unwrap_or_else(|| format!("provider:{}:token", record.id));
+
+    let status = run_oauth2_pkce_flow(profile, &key, state.secrets.as_ref())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if record.credential_ref.as_deref() != Some(key.as_str()) {
+        record.credential_ref = Some(key);
+        record.updated_at = Utc::now();
+        state
+            .db
+            .upsert_storage_provider(&record)
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn get_provider_oauth2_status(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<CloudOAuthStatus, String> {
+    let record = state
+        .db
+        .get_storage_provider(&provider_id)
+        .map_err(|e| e.to_string())?;
+    let Some(ref key) = record.credential_ref else {
+        return Ok(CloudOAuthStatus {
+            has_token: false,
+            has_refresh_token: false,
+            expires_at: None,
+            is_expired: false,
+        });
+    };
+    inspect_oauth_token_status(key, state.secrets.as_ref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn scan_icloud_conflicts(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<ICloudDiagnosticsReport, String> {
+    let record = state
+        .db
+        .get_storage_provider(&provider_id)
+        .map_err(|e| e.to_string())?;
+    if record.provider_type != ProviderKind::IcloudDrive {
+        return Err("Provider is not an Apple iCloud Drive provider.".to_string());
+    }
+    let cfg: ICloudDriveConfig = serde_json::from_str(&record.config_json)
+        .map_err(|e| format!("Invalid iCloud Drive config: {e}"))?;
+    let provider = ICloudDriveProvider::new(record.id, &cfg.folder_path);
+    provider.scan_diagnostics().map_err(|e| e.to_string())
 }

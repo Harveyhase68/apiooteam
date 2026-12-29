@@ -167,6 +167,22 @@ describe("ApiOTeam Desktop Shell, Sidebar & Import/Export", () => {
     expect(screen.getByText("Owner / Organization")).toBeInTheDocument();
     fireEvent.change(providerSelect, { target: { value: "gitlab" } });
     expect(screen.getByText("GitLab Instance URL")).toBeInTheDocument();
+    fireEvent.change(providerSelect, { target: { value: "google_drive" } });
+    expect(
+      screen.getByText("Google OAuth Client ID (BYO)"),
+    ).toBeInTheDocument();
+    fireEvent.change(providerSelect, { target: { value: "onedrive" } });
+    expect(
+      screen.getByText("Microsoft Entra / Azure Client ID (BYO)"),
+    ).toBeInTheDocument();
+    fireEvent.change(providerSelect, { target: { value: "dropbox" } });
+    expect(
+      screen.getByText("Dropbox App Key / Client ID (BYO)"),
+    ).toBeInTheDocument();
+    fireEvent.change(providerSelect, { target: { value: "icloud_drive" } });
+    expect(
+      screen.getByText(/Best-Effort Eventual Lock/i),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Conflicts/i }));
     expect(

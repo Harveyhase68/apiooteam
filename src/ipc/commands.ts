@@ -4,13 +4,16 @@ import type {
   BackupReportDto,
   BlobInfoDto,
   BlobWindowDto,
+  CloudOAuthStatusDto,
   CollectionEntity,
   CollisionStrategyDto,
   ConflictPolicyDto,
   ConflictResolutionDto,
+  DefaultICloudPathResultDto,
   EffectiveVariableDto,
   ExecutionOutputDto,
   ExportSummaryDto,
+  ICloudDiagnosticsReportDto,
   ImportPreflightReportDto,
   ImportSummaryDto,
   KeyboardShortcuts,
@@ -533,4 +536,23 @@ export const api = {
       conflictId,
       resolution,
     }),
+
+  // Cloud Providers OAuth 2.0 PKCE & iCloud Diagnostics (Phase 7)
+  defaultICloudDrivePath: (): Promise<DefaultICloudPathResultDto> =>
+    invoke<DefaultICloudPathResultDto>("default_icloud_drive_path"),
+
+  startProviderOAuth2Pkce: (
+    providerId: string,
+  ): Promise<CloudOAuthStatusDto> =>
+    invoke<CloudOAuthStatusDto>("start_provider_oauth2_pkce", { providerId }),
+
+  getProviderOAuth2Status: (
+    providerId: string,
+  ): Promise<CloudOAuthStatusDto> =>
+    invoke<CloudOAuthStatusDto>("get_provider_oauth2_status", { providerId }),
+
+  scanICloudConflicts: (
+    providerId: string,
+  ): Promise<ICloudDiagnosticsReportDto> =>
+    invoke<ICloudDiagnosticsReportDto>("scan_icloud_conflicts", { providerId }),
 };
