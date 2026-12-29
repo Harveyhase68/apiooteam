@@ -36,6 +36,8 @@ interface TopToolbarProps {
   onSaveAs: () => void;
   onDiscardDraft: () => void;
   onOpenImportExport: () => void;
+  openConflictCount?: number;
+  onOpenSync: () => void;
   onCycleTheme: () => void;
   onOpenSettings: () => void;
 }
@@ -59,6 +61,8 @@ export function TopToolbar({
   onSaveAs,
   onDiscardDraft,
   onOpenImportExport,
+  openConflictCount = 0,
+  onOpenSync,
   onCycleTheme,
   onOpenSettings,
 }: TopToolbarProps) {
@@ -261,13 +265,22 @@ export function TopToolbar({
           <ArrowLeftRight className="h-3.5 w-3.5" /> Import / Export
         </button>
 
-        <span
-          title="Synchronization is always explicit & user-triggered (Phase 6)"
-          className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)]"
+        <button
+          type="button"
+          onClick={onOpenSync}
+          aria-label="Synchronization Center"
+          title="Synchronization, Storage Providers, Backups & Conflict Resolution (explicit user-triggered sync)"
+          className={`flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium ${
+            openConflictCount > 0
+              ? "border-rose-500/50 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+              : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          }`}
         >
           <RefreshCw className="h-3 w-3" />
-          Local
-        </span>
+          {openConflictCount > 0
+            ? `Sync (${openConflictCount} conflict${openConflictCount === 1 ? "" : "s"})`
+            : "Sync"}
+        </button>
 
         <button
           type="button"

@@ -3,9 +3,11 @@ resolver = "2"
 members = [
     "crates/apio-domain",
     "crates/apio-http",
+    "crates/apio-providers",
     "crates/apio-repo-format",
     "crates/apio-secrets",
     "crates/apio-storage-sqlite",
+    "crates/apio-sync",
     "src-tauri",
 ]
 
@@ -18,12 +20,16 @@ repository = "https://github.com/Harveyhase68/apiooteam"
 [workspace.dependencies]
 apio-domain = { path = "crates/apio-domain" }
 apio-http = { path = "crates/apio-http" }
+apio-providers = { path = "crates/apio-providers" }
 apio-repo-format = { path = "crates/apio-repo-format" }
 apio-secrets = { path = "crates/apio-secrets" }
 apio-storage-sqlite = { path = "crates/apio-storage-sqlite" }
+apio-sync = { path = "crates/apio-sync" }
 
+async-trait = "0.1"
 base64 = "0.22"
 blake3 = "1.8"
+bytes = "1.10"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
 hmac = "0.12"

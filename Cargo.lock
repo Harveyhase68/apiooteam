@@ -119,6 +119,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "apio-providers"
+version = "0.1.0"
+dependencies = [
+ "apio-domain",
+ "apio-repo-format",
+ "apio-secrets",
+ "apio-storage-sqlite",
+ "apio-sync",
+ "async-trait",
+ "base64 0.22.1",
+ "blake3",
+ "bytes",
+ "chrono",
+ "reqwest 0.12.28",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "apio-repo-format"
 version = "0.1.0"
 dependencies = [
@@ -163,14 +188,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "apio-sync"
+version = "0.1.0"
+dependencies = [
+ "apio-domain",
+ "apio-repo-format",
+ "apio-storage-sqlite",
+ "async-trait",
+ "blake3",
+ "bytes",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zstd 0.13.6",
+]
+
+[[package]]
 name = "apioteam"
 version = "0.1.0"
 dependencies = [
  "apio-domain",
  "apio-http",
+ "apio-providers",
  "apio-repo-format",
  "apio-secrets",
  "apio-storage-sqlite",
+ "apio-sync",
  "chrono",
  "reqwest 0.12.28",
  "secrecy",

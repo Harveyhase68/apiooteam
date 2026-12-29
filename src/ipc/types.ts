@@ -517,3 +517,138 @@ export interface ImportSummaryDto {
   remapped_uuids: number;
 }
 
+// =============================================================================
+// Phase 6: Synchronization Engine, Storage Providers & Conflicts
+// =============================================================================
+
+export type ProviderKindDto =
+  | "local_fs"
+  | "nas"
+  | "github"
+  | "gitlab"
+  | "google_drive"
+  | "onedrive"
+  | "icloud_drive"
+  | "dropbox";
+
+export type ProviderModeDto = "sync" | "backup_only" | "manual_only";
+export type SyncPolicyDto = "manual" | "on_save" | "periodic";
+export type ConflictPolicyDto = "prompt" | "keep_both";
+export type LockGuaranteeDto =
+  | "strong_exclusive"
+  | "optimistic_cas"
+  | "best_effort_eventual";
+
+export interface ProviderCapabilitiesDto {
+  provider_name: string;
+  lock_guarantee: LockGuaranteeDto;
+  supports_create_if_absent: boolean;
+  supports_conditional_update: boolean;
+  supports_atomic_batch_commit: boolean;
+  supports_streaming_io: boolean;
+  max_single_upload_bytes: number | null;
+  limitation_notes: string;
+}
+
+export interface StorageProviderRecordDto {
+  id: string;
+  name: string;
+  provider_type: ProviderKindDto;
+  mode: ProviderModeDto;
+  config_json: string;
+  credential_ref: string | null;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProviderHealthResultDto {
+  ok: boolean;
+  capabilities: ProviderCapabilitiesDto;
+  message: string;
+}
+
+export interface ProjectSyncBindingDto {
+  project_id: string;
+  provider_id: string;
+  repository_id: string;
+  remote_root_path: string;
+  last_synced_revision: number;
+  last_synced_at: string | null;
+  sync_responses: boolean;
+  sync_policy: SyncPolicyDto;
+  conflict_policy: ConflictPolicyDto;
+  last_error: string | null;
+}
+
+export interface RemoteRepositoryProjectSummaryDto {
+  id: string;
+  name: string;
+  project_revision: number;
+  updated_at: string;
+}
+
+export interface RemoteRepositoryManifestDto {
+  format_version: number;
+  repository_id: string;
+  global_revision: number;
+  tombstone_horizon_revision: number;
+  updated_at: string;
+  projects: RemoteRepositoryProjectSummaryDto[];
+}
+
+export interface SyncReportDto {
+  project_id: string;
+  previous_revision: number;
+  new_revision: number;
+  global_revision: number;
+  pulled_entities: number;
+  pushed_entities: number;
+  merged_entities: number;
+  tombstones_applied: number;
+  tombstones_pushed: number;
+  tombstones_pruned: number;
+  assets_uploaded: number;
+  assets_downloaded: number;
+  conflicts_detected: number;
+  warnings: string[];
+}
+
+export interface BackupReportDto {
+  project_id: string;
+  backup_prefix: string;
+  files_written: number;
+  assets_written: number;
+  timestamp: string;
+}
+
+export type ConflictKindDto =
+  | "modify_modify"
+  | "modify_delete"
+  | "delete_modify"
+  | "duplicate_uuid_import";
+
+export interface SyncConflictRecordDto {
+  id: string;
+  project_id: string;
+  entity_type: EntityKind;
+  entity_id: string;
+  conflict_kind: ConflictKindDto;
+  base_payload_json: string | null;
+  local_payload_json: string | null;
+  remote_payload_json: string | null;
+  local_revision: number | null;
+  remote_revision: number | null;
+  detected_at: string;
+  resolved: boolean;
+  resolution: string | null;
+  resolved_at: string | null;
+}
+
+export type ConflictResolutionDto =
+  | { strategy: "keep_local" }
+  | { strategy: "keep_remote" }
+  | { strategy: "custom_merged"; merged_payload_json: string }
+  | { strategy: "keep_both" };
+
+

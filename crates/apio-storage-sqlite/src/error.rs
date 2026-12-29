@@ -38,6 +38,9 @@ pub enum StorageError {
     #[error("compression error: {0}")]
     Compression(String),
 
+    #[error("invalid data: {0}")]
+    InvalidData(String),
+
     #[error("internal database lock poisoned")]
     LockPoisoned,
 }

@@ -1,5 +1,6 @@
 mod http_commands;
 mod repo_commands;
+mod sync_commands;
 
 use apio_domain::{
     AppInfo, BlobId, ClientId, Collection, CollectionId, HttpMethod, KeyboardShortcuts, Project,
@@ -679,6 +680,19 @@ pub fn run() {
             repo_commands::export_request_to_dir,
             repo_commands::inspect_import_path,
             repo_commands::execute_import_path,
+            sync_commands::list_storage_providers,
+            sync_commands::save_storage_provider,
+            sync_commands::delete_storage_provider,
+            sync_commands::test_storage_provider,
+            sync_commands::list_project_sync_bindings,
+            sync_commands::bind_project_to_provider,
+            sync_commands::unbind_project_from_provider,
+            sync_commands::list_remote_repository_projects,
+            sync_commands::pull_remote_project_now,
+            sync_commands::sync_project_now,
+            sync_commands::backup_project_now,
+            sync_commands::list_project_conflicts,
+            sync_commands::resolve_sync_conflict,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ApiOTeam");

@@ -27,6 +27,7 @@ import {
   ImportExportModal,
   type InitialExportTarget,
 } from "../features/import-export/ImportExportModal";
+import { SyncCenterModal } from "../features/sync/SyncCenterModal";
 
 export function App() {
   const {
@@ -76,6 +77,8 @@ export function App() {
   const [creatingTargetId, setCreatingTargetId] = useState<string | null>(null);
   const [newItemName, setNewItemName] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [syncCenterOpen, setSyncCenterOpen] = useState(false);
+  const [openConflictCount, setOpenConflictCount] = useState(0);
   const [importExportModal, setImportExportModal] = useState<{
     mode: "export" | "import";
     target?: InitialExportTarget | null;
@@ -121,7 +124,12 @@ export function App() {
 
   const refreshTree = useCallback(async () => {
     if (!isTauriRuntime()) return;
-    setTree(await api.getTreeOverview());
+    const [overview, openConfs] = await Promise.all([
+      api.getTreeOverview(),
+      api.listProjectConflicts(null, false).catch(() => []),
+    ]);
+    setTree(overview);
+    setOpenConflictCount(openConfs.length);
   }, [setTree]);
 
   const loadHistory = useCallback(async (requestId: string) => {
@@ -179,16 +187,19 @@ export function App() {
     let active = true;
     (async () => {
       try {
-        const [info, overview, savedShortcuts, session] = await Promise.all([
-          api.getAppInfo(),
-          api.getTreeOverview(),
-          api.getKeyboardShortcuts(),
-          api.getUiSession(),
-        ]);
+        const [info, overview, savedShortcuts, session, openConfs] =
+          await Promise.all([
+            api.getAppInfo(),
+            api.getTreeOverview(),
+            api.getKeyboardShortcuts(),
+            api.getUiSession(),
+            api.listProjectConflicts(null, false).catch(() => []),
+          ]);
         if (!active) return;
         setAppInfo(info);
         setShortcuts(savedShortcuts);
         setTree(overview);
+        setOpenConflictCount(openConfs.length);
 
         if (session) {
           applySessionLayout(session);
@@ -660,6 +671,8 @@ export function App() {
         onOpenImportExport={() =>
           setImportExportModal({ mode: "export", target: null })
         }
+        openConflictCount={openConflictCount}
+        onOpenSync={() => setSyncCenterOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -1204,6 +1217,27 @@ export function App() {
             );
           }}
           onClose={() => setImportExportModal(null)}
+        />
+      )}
+      {syncCenterOpen && (
+        <SyncCenterModal
+          tree={tree}
+          selectedProjectId={selectedProjectId}
+          initialTab={openConflictCount > 0 ? "conflicts" : "sync"}
+          onSynced={async (msg) => {
+            await refreshTree();
+            if (activeDocument) {
+              try {
+                openRequestTab(
+                  await api.getRequestDocument(activeDocument.request.id),
+                );
+              } catch {
+                // Active request may have been tombstoned by remote sync
+              }
+            }
+            setStatusMessage(msg);
+          }}
+          onClose={() => setSyncCenterOpen(false)}
         />
       )}
     </div>

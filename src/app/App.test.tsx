@@ -149,6 +149,36 @@ describe("ApiOTeam Desktop Shell, Sidebar & Import/Export", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("opens Synchronization Center modal and switches between Sync, Storage Providers, and Conflicts tabs", () => {
+    render(<App />);
+    fireEvent.click(screen.getByLabelText("Synchronization Center"));
+
+    expect(
+      screen.getByRole("dialog", { name: "Synchronization Center" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Explicit User-Triggered Sync/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Storage Providers/i }));
+    expect(screen.getByText("Add Storage Provider")).toBeInTheDocument();
+    const providerSelect = screen.getByLabelText("Provider type");
+    fireEvent.change(providerSelect, { target: { value: "github" } });
+    expect(screen.getByText("Owner / Organization")).toBeInTheDocument();
+    fireEvent.change(providerSelect, { target: { value: "gitlab" } });
+    expect(screen.getByText("GitLab Instance URL")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Conflicts/i }));
+    expect(
+      screen.getByText(/No unresolved sync conflicts/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Close sync center"));
+    expect(
+      screen.queryByRole("dialog", { name: "Synchronization Center" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("selects a request on a single left mouseDown anywhere on the row including the HTTP method badge", () => {
     const onOpenRequest = vi.fn();
     const state = useUiStore.getState();

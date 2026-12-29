@@ -1,10 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppInfo,
+  BackupReportDto,
   BlobInfoDto,
   BlobWindowDto,
   CollectionEntity,
   CollisionStrategyDto,
+  ConflictPolicyDto,
+  ConflictResolutionDto,
   EffectiveVariableDto,
   ExecutionOutputDto,
   ExportSummaryDto,
@@ -14,12 +17,21 @@ import type {
   OAuth2TokenStatusDto,
   PkceMethod,
   ProjectEntity,
+  ProjectSyncBindingDto,
+  ProviderHealthResultDto,
+  ProviderKindDto,
+  ProviderModeDto,
   RelocationReport,
+  RemoteRepositoryManifestDto,
   RequestDocument,
   RequestEntity,
   ResponseExportScopeDto,
   ResponseRecordDto,
   SecretRef,
+  StorageProviderRecordDto,
+  SyncConflictRecordDto,
+  SyncPolicyDto,
+  SyncReportDto,
   ThemePreference,
   TreeOverview,
   UiSessionPayload,
@@ -421,5 +433,104 @@ export const api = {
       collisionStrategy: params.collisionStrategy,
       targetProjectId: params.targetProjectId ?? null,
       targetCollectionId: params.targetCollectionId ?? null,
+    }),
+
+  // Synchronization, Storage Providers, Backup & Conflict Resolution (Phase 6)
+  listStorageProviders: (): Promise<StorageProviderRecordDto[]> =>
+    invoke<StorageProviderRecordDto[]>("list_storage_providers"),
+
+  saveStorageProvider: (args: {
+    id?: string | null;
+    name: string;
+    provider_type: ProviderKindDto;
+    mode: ProviderModeDto;
+    config_json: string;
+    secret_token?: string | null;
+    is_default: boolean;
+  }): Promise<StorageProviderRecordDto> =>
+    invoke<StorageProviderRecordDto>("save_storage_provider", { args }),
+
+  deleteStorageProvider: (id: string): Promise<void> =>
+    invoke<void>("delete_storage_provider", { id }),
+
+  testStorageProvider: (id: string): Promise<ProviderHealthResultDto> =>
+    invoke<ProviderHealthResultDto>("test_storage_provider", { id }),
+
+  listProjectSyncBindings: (): Promise<ProjectSyncBindingDto[]> =>
+    invoke<ProjectSyncBindingDto[]>("list_project_sync_bindings"),
+
+  bindProjectToProvider: (args: {
+    project_id: string;
+    provider_id: string;
+    remote_root_path: string;
+    sync_responses: boolean;
+    sync_policy: SyncPolicyDto;
+    conflict_policy: ConflictPolicyDto;
+  }): Promise<ProjectSyncBindingDto> =>
+    invoke<ProjectSyncBindingDto>("bind_project_to_provider", { args }),
+
+  unbindProjectFromProvider: (projectId: string): Promise<void> =>
+    invoke<void>("unbind_project_from_provider", { projectId }),
+
+  listRemoteRepositoryProjects: (
+    providerId: string,
+    remoteRootPath?: string | null,
+  ): Promise<RemoteRepositoryManifestDto | null> =>
+    invoke<RemoteRepositoryManifestDto | null>(
+      "list_remote_repository_projects",
+      { providerId, remoteRootPath: remoteRootPath ?? null },
+    ),
+
+  pullRemoteProjectNow: (params: {
+    providerId: string;
+    projectId: string;
+    remoteRootPath?: string | null;
+    syncResponses: boolean;
+  }): Promise<ProjectSyncBindingDto> =>
+    invoke<ProjectSyncBindingDto>("pull_remote_project_now", {
+      providerId: params.providerId,
+      projectId: params.projectId,
+      remoteRootPath: params.remoteRootPath ?? null,
+      syncResponses: params.syncResponses,
+    }),
+
+  syncProjectNow: (
+    projectId: string,
+    allowStaleReconciliation = false,
+  ): Promise<SyncReportDto> =>
+    invoke<SyncReportDto>("sync_project_now", {
+      projectId,
+      allowStaleReconciliation,
+    }),
+
+  backupProjectNow: (params: {
+    projectId: string;
+    providerId: string;
+    remoteRootPath?: string | null;
+    includeResponses: ResponseExportScopeDto;
+  }): Promise<BackupReportDto> =>
+    invoke<BackupReportDto>("backup_project_now", {
+      projectId: params.projectId,
+      providerId: params.providerId,
+      remoteRootPath: params.remoteRootPath ?? null,
+      includeResponses: params.includeResponses,
+    }),
+
+  listProjectConflicts: (
+    projectId?: string | null,
+    includeResolved = false,
+  ): Promise<SyncConflictRecordDto[]> =>
+    invoke<SyncConflictRecordDto[]>("list_project_conflicts", {
+      projectId: projectId ?? null,
+      includeResolved,
+    }),
+
+  resolveSyncConflict: (
+    conflictId: string,
+    resolution: ConflictResolutionDto,
+  ): Promise<SyncConflictRecordDto> =>
+    invoke<SyncConflictRecordDto>("resolve_sync_conflict", {
+      conflictId,
+      resolution,
     }),
 };
