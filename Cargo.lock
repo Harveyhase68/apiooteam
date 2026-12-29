@@ -133,6 +133,7 @@ name = "apio-storage-sqlite"
 version = "0.1.0"
 dependencies = [
  "apio-domain",
+ "base64 0.22.1",
  "blake3",
  "chrono",
  "rusqlite",

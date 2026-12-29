@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { KeyRound, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Eye, EyeOff, KeyRound, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { api, isTauriRuntime } from "../../ipc/commands";
 import type {
   AuthConfigDto,
@@ -37,40 +37,104 @@ function SecretField({
   onSaved: (msg: string) => void;
 }) {
   const [hasStored, setHasStored] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [value, setValue] = useState("");
+  const [revealed, setRevealed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const saveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    setValue("");
+    setRevealed(false);
+    setDirty(false);
+    setInlineError(null);
     if (!isTauriRuntime()) return;
+    let active = true;
     api
       .hasSecretValue(secretRef)
-      .then(setHasStored)
-      .catch(() => setHasStored(false));
+      .then((exists) => {
+        if (active) setHasStored(exists);
+      })
+      .catch((err) => {
+        if (active) {
+          setHasStored(false);
+          setInlineError(`OS Keyring check failed: ${String(err)}`);
+        }
+      });
+    return () => {
+      active = false;
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
   }, [secretRef.key]);
 
-  const handleSave = async () => {
-    if (!isTauriRuntime() || !draft) return;
+  const persistNow = async (nextVal: string) => {
+    if (!isTauriRuntime() || !nextVal) return;
     setBusy(true);
+    setInlineError(null);
     try {
-      await api.setSecretValue(secretRef, draft);
+      await api.setSecretValue(secretRef, nextVal);
       setHasStored(true);
-      setDraft("");
+      setDirty(false);
       onSaved(`Stored ${label} securely in OS Credential Store.`);
     } catch (err) {
-      onSaved(`Failed to save secret: ${String(err)}`);
+      const msg = String(err);
+      setInlineError(msg);
+      onSaved(`OS Keyring error: ${msg}`);
     } finally {
       setBusy(false);
     }
   };
 
+  const handleChange = (nextVal: string) => {
+    setValue(nextVal);
+    setDirty(true);
+    setInlineError(null);
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    if (nextVal.length > 0) {
+      saveTimerRef.current = window.setTimeout(() => {
+        persistNow(nextVal);
+      }, 300);
+    }
+  };
+
+  const handleToggleReveal = async () => {
+    if (revealed) {
+      setRevealed(false);
+      return;
+    }
+    if (!value && hasStored && isTauriRuntime()) {
+      setBusy(true);
+      setInlineError(null);
+      try {
+        const stored = await api.revealSecretValue(secretRef);
+        if (stored !== null) {
+          setValue(stored);
+          setDirty(false);
+        }
+      } catch (err) {
+        setInlineError(String(err));
+      } finally {
+        setBusy(false);
+      }
+    }
+    setRevealed(true);
+  };
+
   const handleClear = async () => {
     if (!isTauriRuntime()) return;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     setBusy(true);
+    setInlineError(null);
     try {
       await api.deleteSecretValue(secretRef);
       setHasStored(false);
-      setDraft("");
+      setValue("");
+      setDirty(false);
+      setRevealed(false);
       onSaved(`Cleared ${label} from OS Credential Store.`);
+    } catch (err) {
+      setInlineError(String(err));
     } finally {
       setBusy(false);
     }
@@ -82,29 +146,45 @@ function SecretField({
         <span className="flex items-center gap-1 font-medium text-[var(--text-secondary)]">
           <KeyRound className="h-3 w-3 text-amber-500" /> {label}
         </span>
-        {hasStored && (
+        {dirty ? (
+          <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
+            Saving to OS Keyring...
+          </span>
+        ) : hasStored ? (
           <span className="text-[10px] font-medium text-teal-600 dark:text-teal-400">
             Stored in OS Keyring
           </span>
-        )}
+        ) : null}
       </div>
       <div className="flex items-center gap-1.5">
         <input
-          type="password"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={handleSave}
+          type={revealed ? "text" : "password"}
+          value={value}
+          onChange={(e) => handleChange(e.target.value)}
+          onBlur={() => {
+            if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+            if (dirty && value) persistNow(value);
+          }}
           placeholder={
             hasStored
-              ? "Stored in OS Keyring (type to replace)"
-              : placeholder ?? "Enter secret (saved to OS Keyring)..."
+              ? "•••••••••••••••• (stored in OS Keyring — type to replace)"
+              : placeholder ?? "Enter secret (auto-saved to OS Keyring)..."
           }
           className="font-mono-tabular flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
         />
         <button
           type="button"
-          disabled={busy || !draft}
-          onClick={handleSave}
+          disabled={busy || (!hasStored && !value)}
+          onClick={handleToggleReveal}
+          title={revealed ? "Hide secret" : "Reveal secret from OS Keyring"}
+          className="rounded border border-[var(--border-subtle)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+        >
+          {revealed ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+        </button>
+        <button
+          type="button"
+          disabled={busy || !value}
+          onClick={() => persistNow(value)}
           className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-40"
         >
           Store
@@ -121,6 +201,11 @@ function SecretField({
           </button>
         )}
       </div>
+      {inlineError && (
+        <div className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] text-[var(--danger)]">
+          {inlineError}
+        </div>
+      )}
     </div>
   );
 }

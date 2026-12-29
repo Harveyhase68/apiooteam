@@ -194,6 +194,47 @@ export const api = {
   getResponsePreview: (responseId: string): Promise<ExecutionOutputDto> =>
     invoke<ExecutionOutputDto>("get_response_preview", { responseId }),
 
+  saveResponseAsExample: (
+    responseId: string,
+    exampleName: string,
+    syncEnabled: boolean,
+  ): Promise<ResponseRecordDto> =>
+    invoke<ResponseRecordDto>("save_response_as_example", {
+      responseId,
+      exampleName,
+      syncEnabled,
+    }),
+
+  setResponseSyncEnabled: (
+    responseId: string,
+    syncEnabled: boolean,
+  ): Promise<ResponseRecordDto> =>
+    invoke<ResponseRecordDto>("set_response_sync_enabled", {
+      responseId,
+      syncEnabled,
+    }),
+
+  deleteResponse: (responseId: string): Promise<boolean> =>
+    invoke<boolean>("delete_response", { responseId }),
+
+  exportResponseJson: (responseId: string): Promise<string> =>
+    invoke<string>("export_response_json", { responseId }),
+
+  importResponseJson: (
+    requestId: string,
+    rawJson: string,
+  ): Promise<ResponseRecordDto> =>
+    invoke<ResponseRecordDto>("import_response_json", { requestId, rawJson }),
+
+  readBlobBytesCapped: (
+    blobId: string,
+    maxBytes?: number,
+  ): Promise<BlobWindowDto> =>
+    invoke<BlobWindowDto>("read_blob_bytes_capped", {
+      blobId,
+      maxBytes: maxBytes ?? null,
+    }),
+
   // Binary BLOB & HEX Editor
   uploadBinaryBlob: (
     bytes: number[],
@@ -290,6 +331,9 @@ export const api = {
 
   hasSecretValue: (secretRef: SecretRef): Promise<boolean> =>
     invoke<boolean>("has_secret_value", { secretRef }),
+
+  revealSecretValue: (secretRef: SecretRef): Promise<string | null> =>
+    invoke<string | null>("reveal_secret_value", { secretRef }),
 
   deleteSecretValue: (secretRef: SecretRef): Promise<void> =>
     invoke<void>("delete_secret_value", { secretRef }),

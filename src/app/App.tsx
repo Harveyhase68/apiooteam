@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import {
-  History,
-  PanelBottomClose,
-  PanelBottomOpen,
-} from "lucide-react";
 import { matchesShortcut } from "./shortcuts";
 import { api, isTauriRuntime } from "../ipc/commands";
 import type {
@@ -20,6 +15,7 @@ import { TopToolbar } from "../features/toolbar/TopToolbar";
 import { ProjectTree } from "../features/sidebar/ProjectTree";
 import { RequestTabBar } from "../features/tabs/RequestTabBar";
 import { RequestEditorPane } from "../features/request-editor/RequestEditorPane";
+import { ResponseHistoryPanel } from "../features/response-history/ResponseHistoryPanel";
 import {
   ConfirmDeleteModal,
   SaveAsModal,
@@ -27,12 +23,6 @@ import {
 } from "../features/dialogs/Dialogs";
 import { EntitySettingsModal } from "../features/entity-settings/EntitySettingsModal";
 import { AppSettingsModal } from "../features/settings/AppSettingsModal";
-
-function formatHistoryBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 export function App() {
   const {
@@ -113,6 +103,7 @@ export function App() {
   >({});
   const [historyItems, setHistoryItems] = useState<ResponseRecordDto[]>([]);
   const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
 
   const draftTimerRef = useRef<number | null>(null);
   const allowWindowCloseRef = useRef(false);
@@ -838,6 +829,20 @@ export function App() {
                 onRedo={handleRedo}
                 onSend={handleSendActiveRequest}
                 onCancelSend={handleCancelActiveRequest}
+                onResponseUpdated={async () => {
+                  if (!activeReqId || !isTauriRuntime()) return;
+                  await loadHistory(activeReqId);
+                  const currentRespId =
+                    responseByRequest[activeReqId]?.response.id;
+                  if (currentRespId) {
+                    const refreshed =
+                      await api.getResponsePreview(currentRespId);
+                    setResponseByRequest((r) => ({
+                      ...r,
+                      [activeReqId]: refreshed,
+                    }));
+                  }
+                }}
                 onNotify={setStatusMessage}
               />
             ) : (
@@ -864,102 +869,117 @@ export function App() {
           )}
 
           {/* C. BOTTOM AREA — RESPONSE HISTORY */}
-          <section
-            aria-label="Response history"
-            style={{ height: historyCollapsed ? 32 : historyHeight }}
-            className="flex shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-          >
-            <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 text-xs">
-              <span className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                <History className="h-3.5 w-3.5" />
-                Response History ({historyItems.length} loaded)
-              </span>
-              <button
-                type="button"
-                onClick={toggleHistory}
-                title={historyCollapsed ? "Expand history" : "Collapse history"}
-                className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-              >
-                {historyCollapsed ? (
-                  <PanelBottomOpen className="h-3.5 w-3.5" />
-                ) : (
-                  <PanelBottomClose className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </div>
-            {!historyCollapsed && (
-              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-1.5 text-xs">
-                {historyItems.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-[var(--text-muted)]">
-                    No responses recorded for this request yet.
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    {historyItems.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={async () => {
-                          if (!isTauriRuntime() || !activeReqId) return;
-                          const preview = await api.getResponsePreview(item.id);
-                          setResponseByRequest((r) => ({
-                            ...r,
-                            [activeReqId]: preview,
-                          }));
-                        }}
-                        className="flex w-full items-center justify-between rounded border border-transparent px-2 py-1 text-left hover:border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)]"
-                      >
-                        <div className="flex items-center gap-2 font-mono-tabular">
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                              item.status_code >= 200 && item.status_code < 300
-                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                : item.status_code >= 400
-                                  ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                                  : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                            }`}
-                          >
-                            {item.status_code} {item.status_text}
-                          </span>
-                          <span>{item.timing.total_ms} ms</span>
-                          <span className="text-[var(--text-muted)]">
-                            {formatHistoryBytes(item.body_size)}
-                          </span>
-                          {item.content_type && (
-                            <span className="truncate text-[11px] text-[var(--text-muted)]">
-                              {item.content_type.split(";")[0]}
-                            </span>
-                          )}
-                        </div>
-                        <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                          {new Date(item.received_at).toLocaleTimeString()}
-                        </span>
-                      </button>
-                    ))}
-                    {historyHasMore && activeReqId && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!isTauriRuntime()) return;
-                          const oldest = historyItems[historyItems.length - 1];
-                          const more = await api.listRequestResponses(
-                            activeReqId,
-                            oldest?.id ?? null,
-                            10,
-                          );
-                          setHistoryItems((prev) => [...prev, ...more]);
-                          setHistoryHasMore(more.length === 10);
-                        }}
-                        className="mt-1 w-full rounded border border-[var(--border-subtle)] py-1 text-center text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-                      >
-                        Load older responses...
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
+          <ResponseHistoryPanel
+            requestId={activeReqId}
+            activeResponseId={
+              activeReqId
+                ? (responseByRequest[activeReqId]?.response.id ?? null)
+                : null
+            }
+            items={historyItems}
+            hasMore={historyHasMore}
+            loadingMore={historyLoadingMore}
+            collapsed={historyCollapsed}
+            height={historyHeight}
+            onToggleCollapsed={toggleHistory}
+            onOpenResponse={async (responseId) => {
+              if (!isTauriRuntime() || !activeReqId) return;
+              try {
+                const preview = await api.getResponsePreview(responseId);
+                setResponseByRequest((r) => ({
+                  ...r,
+                  [activeReqId]: preview,
+                }));
+              } catch (err) {
+                setStatusMessage(`Failed to open response: ${String(err)}`);
+              }
+            }}
+            onLoadMore={async () => {
+              if (!isTauriRuntime() || !activeReqId || historyLoadingMore)
+                return;
+              setHistoryLoadingMore(true);
+              try {
+                const oldest = historyItems[historyItems.length - 1];
+                const more = await api.listRequestResponses(
+                  activeReqId,
+                  oldest?.id ?? null,
+                  10,
+                );
+                setHistoryItems((prev) => [...prev, ...more]);
+                setHistoryHasMore(more.length === 10);
+              } finally {
+                setHistoryLoadingMore(false);
+              }
+            }}
+            onToggleSync={async (item) => {
+              if (!isTauriRuntime() || !activeReqId) return;
+              try {
+                const updated = await api.setResponseSyncEnabled(
+                  item.id,
+                  !item.sync_enabled,
+                );
+                setHistoryItems((prev) =>
+                  prev.map((x) => (x.id === item.id ? updated : x)),
+                );
+                setStatusMessage(
+                  updated.sync_enabled
+                    ? "Response marked for optional project synchronization."
+                    : "Response kept in local runtime history only.",
+                );
+              } catch (err) {
+                setStatusMessage(`Failed to update sync flag: ${String(err)}`);
+              }
+            }}
+            onExportResponse={async (item) => {
+              if (!isTauriRuntime()) return;
+              try {
+                const json = await api.exportResponseJson(item.id);
+                const blob = new Blob([json], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `response-${item.status_code}-${item.id.slice(0, 8)}.apioteam-response.json`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setStatusMessage("Exported response JSON.");
+              } catch (err) {
+                setStatusMessage(`Export failed: ${String(err)}`);
+              }
+            }}
+            onImportResponseJson={async (rawJson) => {
+              if (!isTauriRuntime() || !activeReqId) return;
+              try {
+                const imported = await api.importResponseJson(
+                  activeReqId,
+                  rawJson,
+                );
+                await loadHistory(activeReqId);
+                const preview = await api.getResponsePreview(imported.id);
+                setResponseByRequest((r) => ({
+                  ...r,
+                  [activeReqId]: preview,
+                }));
+                setStatusMessage("Imported response into local history.");
+              } catch (err) {
+                setStatusMessage(`Import failed: ${String(err)}`);
+              }
+            }}
+            onDeleteResponse={async (responseId) => {
+              if (!isTauriRuntime() || !activeReqId) return;
+              try {
+                await api.deleteResponse(responseId);
+                setHistoryItems((prev) =>
+                  prev.filter((x) => x.id !== responseId),
+                );
+                if (responseByRequest[activeReqId]?.response.id === responseId) {
+                  setResponseByRequest((r) => ({ ...r, [activeReqId]: null }));
+                }
+                setStatusMessage("Deleted response from history.");
+              } catch (err) {
+                setStatusMessage(`Delete failed: ${String(err)}`);
+              }
+            }}
+          />
         </div>
       </div>
 

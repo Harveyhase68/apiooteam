@@ -406,6 +406,18 @@ fn has_secret_value(
 }
 
 #[tauri::command]
+fn reveal_secret_value(
+    state: State<'_, AppState>,
+    secret_ref: SecretRef,
+) -> Result<Option<String>, String> {
+    state
+        .secrets
+        .get(&secret_ref)
+        .map(|opt| opt.map(|s| secrecy::ExposeSecret::expose_secret(&s).to_string()))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn delete_secret_value(
     state: State<'_, AppState>,
     secret_ref: SecretRef,
@@ -632,6 +644,7 @@ pub fn run() {
             delete_request,
             set_secret_value,
             has_secret_value,
+            reveal_secret_value,
             delete_secret_value,
             checkpoint_database,
             relocate_database,
@@ -644,6 +657,12 @@ pub fn run() {
             http_commands::cancel_http_request,
             http_commands::list_request_responses,
             http_commands::get_response_preview,
+            http_commands::save_response_as_example,
+            http_commands::set_response_sync_enabled,
+            http_commands::delete_response,
+            http_commands::export_response_json,
+            http_commands::import_response_json,
+            http_commands::read_blob_bytes_capped,
             http_commands::upload_binary_blob,
             http_commands::read_blob_window,
             http_commands::patch_binary_blob,

@@ -156,6 +156,7 @@ impl SqliteDatabase {
                     id: collection_id.to_string(),
                 })?;
 
+            let default_headers = default_request_headers();
             let request = Request {
                 id: RequestId::new_v7(),
                 collection_id,
@@ -166,7 +167,7 @@ impl SqliteDatabase {
                 method,
                 url: url.into(),
                 query_params: Vec::new(),
-                headers: Vec::new(),
+                headers: default_headers,
                 auth: AuthConfig::None,
                 body: RequestBody::None,
                 settings: RequestSettings::default(),
@@ -733,6 +734,35 @@ fn maybe_record_tombstone(
         ],
     )?;
     Ok(true)
+}
+
+pub(crate) fn default_request_headers() -> Vec<apio_domain::HeaderItem> {
+    let entries = [
+        ("Accept", "*/*", "Accepted response media types"),
+        (
+            "Accept-Encoding",
+            "gzip, deflate, br, zstd",
+            "Supported response compression",
+        ),
+        ("Cache-Control", "no-cache", "Bypass stale HTTP caches"),
+        ("Connection", "keep-alive", "Reuse TCP connection"),
+        (
+            "User-Agent",
+            concat!("ApiOTeam/", env!("CARGO_PKG_VERSION")),
+            "ApiOTeam HTTP client identifier",
+        ),
+    ];
+    entries
+        .into_iter()
+        .map(|(name, value, desc)| apio_domain::HeaderItem {
+            id: uuid::Uuid::now_v7(),
+            name: name.to_string(),
+            value: value.to_string(),
+            enabled: true,
+            is_default: true,
+            description: Some(desc.to_string()),
+        })
+        .collect()
 }
 
 pub(crate) fn insert_request_row(conn: &Connection, request: &Request) -> Result<(), StorageError> {

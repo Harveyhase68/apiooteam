@@ -22,11 +22,13 @@ import { xml } from "@codemirror/lang-xml";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
+import { yaml } from "@codemirror/lang-yaml";
 import type { EffectiveVariableDto } from "../../ipc/types";
 
 export type CodeLanguage =
   | "json"
   | "xml"
+  | "yaml"
   | "html"
   | "javascript"
   | "markdown"
@@ -104,6 +106,8 @@ function languageExtension(lang: CodeLanguage) {
       return json();
     case "xml":
       return xml();
+    case "yaml":
+      return yaml();
     case "html":
       return html();
     case "javascript":

@@ -158,6 +158,84 @@ pub fn get_response_preview(
 }
 
 #[tauri::command]
+pub fn save_response_as_example(
+    state: State<'_, AppState>,
+    response_id: ResponseId,
+    example_name: String,
+    sync_enabled: bool,
+) -> Result<ResponseRecord, String> {
+    state
+        .db
+        .save_response_as_example(response_id, example_name, sync_enabled, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_response_sync_enabled(
+    state: State<'_, AppState>,
+    response_id: ResponseId,
+    sync_enabled: bool,
+) -> Result<ResponseRecord, String> {
+    state
+        .db
+        .set_response_sync_enabled(response_id, sync_enabled, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_response(
+    state: State<'_, AppState>,
+    response_id: ResponseId,
+) -> Result<bool, String> {
+    state
+        .db
+        .delete_response(response_id, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn export_response_json(
+    state: State<'_, AppState>,
+    response_id: ResponseId,
+) -> Result<String, String> {
+    state
+        .db
+        .export_response_json(response_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn import_response_json(
+    state: State<'_, AppState>,
+    request_id: RequestId,
+    raw_json: String,
+) -> Result<ResponseRecord, String> {
+    state
+        .db
+        .import_response_json(request_id, &raw_json, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn read_blob_bytes_capped(
+    state: State<'_, AppState>,
+    blob_id: BlobId,
+    max_bytes: Option<usize>,
+) -> Result<BlobWindowDto, String> {
+    let cap = max_bytes.unwrap_or(16 * 1024 * 1024).min(32 * 1024 * 1024);
+    let slice = state
+        .db
+        .read_blob_range(blob_id, 0, cap)
+        .map_err(|e| e.to_string())?;
+    Ok(BlobWindowDto {
+        blob_id,
+        total_size: slice.meta.total_size,
+        offset: 0,
+        bytes: slice.bytes,
+    })
+}
+
+#[tauri::command]
 pub fn upload_binary_blob(
     state: State<'_, AppState>,
     bytes: Vec<u8>,

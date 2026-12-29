@@ -4,7 +4,6 @@ import {
   Copy,
   Download,
   FileUp,
-  Loader2,
   Plus,
   Redo2,
   Save,
@@ -33,9 +32,11 @@ import {
   extractVariableNames,
   VariablePopover,
 } from "../variables/VariablePopover";
-import { CodeMirrorEditor, type CodeLanguage } from "./CodeMirrorEditor";
+import { CodeMirrorEditor } from "./CodeMirrorEditor";
 import { AuthEditor } from "./AuthEditor";
 import { HexEditor } from "./HexEditor";
+import { ResponseViewerPane } from "../response-viewer/ResponseViewerPane";
+import { formatBytes } from "../response-viewer/formatters";
 
 const STANDARD_METHODS = [
   "GET",
@@ -51,7 +52,6 @@ const STANDARD_METHODS = [
 ] as const;
 
 type RequestSubTab = "params" | "headers" | "auth" | "body" | "settings";
-type ResponseSubTab = "body" | "headers" | "raw";
 
 interface RequestEditorPaneProps {
   document: RequestDocument;
@@ -66,6 +66,7 @@ interface RequestEditorPaneProps {
   onRedo: () => void;
   onSend: () => void;
   onCancelSend: () => void;
+  onResponseUpdated: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -78,32 +79,6 @@ function genId(): string {
 
 function methodSelectValue(method: HttpMethodDto): string {
   return method.kind === "custom" ? "CUSTOM" : method.kind.toUpperCase();
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function statusBadgeColor(code: number): string {
-  if (code >= 200 && code < 300)
-    return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
-  if (code >= 300 && code < 400)
-    return "bg-sky-500/15 text-sky-700 dark:text-sky-300";
-  if (code >= 400 && code < 500)
-    return "bg-amber-500/15 text-amber-700 dark:text-amber-300";
-  return "bg-rose-500/15 text-rose-700 dark:text-rose-300";
-}
-
-function detectResponseLanguage(contentType: string | null): CodeLanguage {
-  const ct = (contentType ?? "").toLowerCase();
-  if (ct.includes("json")) return "json";
-  if (ct.includes("xml")) return "xml";
-  if (ct.includes("html")) return "html";
-  if (ct.includes("javascript")) return "javascript";
-  if (ct.includes("markdown")) return "markdown";
-  return "text";
 }
 
 export function RequestEditorPane({
@@ -119,11 +94,11 @@ export function RequestEditorPane({
   onRedo,
   onSend,
   onCancelSend,
+  onResponseUpdated,
   onNotify,
 }: RequestEditorPaneProps) {
   const req = doc.request;
   const [subTab, setSubTab] = useState<RequestSubTab>("params");
-  const [respTab, setRespTab] = useState<ResponseSubTab>("body");
   const [variables, setVariables] = useState<EffectiveVariableDto[]>([]);
   const [varPopover, setVarPopover] = useState<{
     name: string;
@@ -286,22 +261,6 @@ export function RequestEditorPane({
       onNotify("Clipboard unavailable.");
     }
   };
-
-  const formattedPreview = useMemo(() => {
-    const text = executionOutput?.preview_text;
-    if (!text) return "";
-    const lang = detectResponseLanguage(
-      executionOutput?.response.content_type ?? null,
-    );
-    if (lang === "json") {
-      try {
-        return JSON.stringify(JSON.parse(text), null, 2);
-      } catch {
-        return text;
-      }
-    }
-    return text;
-  }, [executionOutput]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1500,161 +1459,15 @@ export function RequestEditorPane({
           </div>
         </div>
 
-        {/* RIGHT: LIVE RESPONSE PREVIEW PANE */}
-        <div className="flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)]">
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-[var(--text-primary)]">
-                Response
-              </span>
-              {executionOutput && (
-                <>
-                  <span
-                    className={`font-mono-tabular rounded px-1.5 py-0.5 text-[11px] font-bold ${statusBadgeColor(
-                      executionOutput.response.status_code,
-                    )}`}
-                  >
-                    {executionOutput.response.status_code}{" "}
-                    {executionOutput.response.status_text}
-                  </span>
-                  <span
-                    title="Total client-observed round-trip time (includes network & download — not solely server processing time)"
-                    className="font-mono-tabular text-[11px] text-[var(--text-secondary)]"
-                  >
-                    {executionOutput.response.timing.total_ms} ms
-                    {executionOutput.response.timing.ttfb_ms !== null
-                      ? ` (TTFB ${executionOutput.response.timing.ttfb_ms} ms)`
-                      : ""}
-                  </span>
-                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                    {formatBytes(executionOutput.response.body_size)}
-                  </span>
-                </>
-              )}
-            </div>
-
-            {executionOutput && (
-              <div className="flex items-center gap-1">
-                {(["body", "headers", "raw"] as const).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setRespTab(t)}
-                    className={`rounded px-2 py-0.5 text-[11px] capitalize ${
-                      respTab === t
-                        ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    {t === "headers"
-                      ? `Headers (${executionOutput.response.headers.length})`
-                      : t}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 text-xs">
-            {sending ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 text-[var(--text-secondary)]">
-                <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
-                <span>Executing HTTP request...</span>
-              </div>
-            ) : executionError ? (
-              <div className="rounded border border-rose-500/40 bg-rose-500/10 p-3 text-[var(--danger)]">
-                <div className="font-semibold">Request Failed</div>
-                <div className="font-mono-tabular mt-1 whitespace-pre-wrap text-[11px]">
-                  {executionError}
-                </div>
-              </div>
-            ) : !executionOutput ? (
-              <div className="flex flex-1 flex-col items-center justify-center text-center text-[var(--text-muted)]">
-                <p>
-                  Press <strong>Send</strong> (<kbd>{shortcuts.send_request}</kbd>)
-                  to execute this request.
-                </p>
-                <p className="mt-1 text-[11px]">
-                  Responses stream directly into local SQLite BLOBs and appear
-                  in Response History below.
-                </p>
-              </div>
-            ) : (
-              <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
-                {executionOutput.unresolved_variables.length > 0 && (
-                  <div className="flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    Unresolved variable(s):{" "}
-                    {executionOutput.unresolved_variables
-                      .map((v) => `{{${v}}}`)
-                      .join(", ")}
-                  </div>
-                )}
-
-                {respTab === "body" && (
-                  <div className="min-h-0 flex-1 overflow-hidden">
-                    {executionOutput.preview_text !== null ? (
-                      <div className="flex h-full flex-col gap-1">
-                        {executionOutput.preview_truncated && (
-                          <div className="rounded bg-amber-500/10 px-2 py-1 text-[11px] text-amber-600">
-                            Preview truncated to first 512 KiB (full{" "}
-                            {formatBytes(executionOutput.response.body_size)}{" "}
-                            stored safely in SQLite BLOB).
-                          </div>
-                        )}
-                        <div className="min-h-0 flex-1">
-                          <CodeMirrorEditor
-                            readOnly
-                            value={formattedPreview}
-                            language={detectResponseLanguage(
-                              executionOutput.response.content_type,
-                            )}
-                          />
-                        </div>
-                      </div>
-                    ) : executionOutput.response.body_blob_id ? (
-                      <HexEditor
-                        readOnly
-                        blobId={executionOutput.response.body_blob_id}
-                        totalSize={executionOutput.response.body_size}
-                      />
-                    ) : (
-                      <div className="py-8 text-center text-[var(--text-muted)]">
-                        Empty response body (0 bytes).
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {respTab === "headers" && (
-                  <div className="min-h-0 flex-1 overflow-y-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-                    <table className="w-full text-left font-mono-tabular text-[11px]">
-                      <tbody>
-                        {executionOutput.response.headers.map(([k, v], idx) => (
-                          <tr
-                            key={`${k}-${idx}`}
-                            className="border-b border-[var(--border-subtle)] last:border-b-0"
-                          >
-                            <td className="w-48 px-2.5 py-1.5 font-semibold text-[var(--text-secondary)]">
-                              {k}
-                            </td>
-                            <td className="break-all px-2.5 py-1.5">{v}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {respTab === "raw" && (
-                  <pre className="min-h-0 flex-1 overflow-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 font-mono-tabular text-[11px] whitespace-pre-wrap">
-                    {executionOutput.response.raw_headers ?? ""}
-                  </pre>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+        {/* RIGHT: FULL PHASE 4 RESPONSE VIEWER PANE */}
+        <ResponseViewerPane
+          shortcuts={shortcuts}
+          sending={sending}
+          executionOutput={executionOutput}
+          executionError={executionError}
+          onResponseUpdated={onResponseUpdated}
+          onNotify={onNotify}
+        />
       </div>
 
       {/* Inline {{variable}} Editor Popover */}

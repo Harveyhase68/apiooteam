@@ -145,6 +145,295 @@ impl SqliteDatabase {
             )
         })
     }
+
+    /// Marks (or updates) a response as a reusable named example and optionally opts it into sync.
+    pub fn save_response_as_example(
+        &self,
+        response_id: ResponseId,
+        example_name: impl Into<String>,
+        sync_enabled: bool,
+        client_id: apio_domain::ClientId,
+    ) -> Result<ResponseRecord, StorageError> {
+        let name = example_name.into();
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE responses
+                 SET is_saved_example = 1,
+                     example_name = ?2,
+                     sync_enabled = ?3,
+                     revision = revision + 1,
+                     updated_at = ?4,
+                     updated_by = ?5
+                 WHERE id = ?1 AND deleted = 0",
+                params![
+                    response_id.to_string(),
+                    name,
+                    if sync_enabled { 1i64 } else { 0i64 },
+                    Utc::now().to_rfc3339(),
+                    client_id.to_string(),
+                ],
+            )?;
+            if changed == 0 {
+                return Err(StorageError::NotFound {
+                    entity_type: "response",
+                    id: response_id.to_string(),
+                });
+            }
+            Ok(())
+        })?;
+        self.checkpoint_passive()?;
+        self.get_response(response_id)
+    }
+
+    /// Toggles whether a saved response is included in project synchronization (Section 8).
+    pub fn set_response_sync_enabled(
+        &self,
+        response_id: ResponseId,
+        sync_enabled: bool,
+        client_id: apio_domain::ClientId,
+    ) -> Result<ResponseRecord, StorageError> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE responses
+                 SET sync_enabled = ?2,
+                     revision = revision + 1,
+                     updated_at = ?3,
+                     updated_by = ?4
+                 WHERE id = ?1 AND deleted = 0",
+                params![
+                    response_id.to_string(),
+                    if sync_enabled { 1i64 } else { 0i64 },
+                    Utc::now().to_rfc3339(),
+                    client_id.to_string(),
+                ],
+            )?;
+            if changed == 0 {
+                return Err(StorageError::NotFound {
+                    entity_type: "response",
+                    id: response_id.to_string(),
+                });
+            }
+            Ok(())
+        })?;
+        self.get_response(response_id)
+    }
+
+    /// Deletes a response record. Records a tombstone ONLY if previously synced (ADR-003).
+    pub fn delete_response(
+        &self,
+        response_id: ResponseId,
+        client_id: apio_domain::ClientId,
+    ) -> Result<bool, StorageError> {
+        self.with_conn(|conn| {
+            let row: Option<(String, i64)> = conn
+                .query_row(
+                    "SELECT project_id, revision FROM responses WHERE id = ?1 AND deleted = 0",
+                    params![response_id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+
+            let Some((project_id, rev)) = row else {
+                return Err(StorageError::NotFound {
+                    entity_type: "response",
+                    id: response_id.to_string(),
+                });
+            };
+
+            let tx = conn.transaction()?;
+            let was_synced: bool = tx
+                .query_row(
+                    "SELECT 1 FROM sync_entity_baselines WHERE entity_type = 'response' AND entity_id = ?1 LIMIT 1",
+                    params![response_id.to_string()],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+
+            if was_synced {
+                tx.execute(
+                    "INSERT OR REPLACE INTO tombstones (
+                        entity_id, entity_type, project_id, deleted_at, deleted_by, deleted_revision, synced
+                    ) VALUES (?1, 'response', ?2, ?3, ?4, ?5, 0)",
+                    params![
+                        response_id.to_string(),
+                        project_id,
+                        Utc::now().to_rfc3339(),
+                        client_id.to_string(),
+                        rev,
+                    ],
+                )?;
+            }
+
+            tx.execute(
+                "DELETE FROM responses WHERE id = ?1",
+                params![response_id.to_string()],
+            )?;
+            tx.commit()?;
+            Ok(was_synced)
+        })
+    }
+
+    /// Exports a single Response as a portable, versioned (`format_version: 1`) JSON document.
+    pub fn export_response_json(&self, response_id: ResponseId) -> Result<String, StorageError> {
+        use base64::Engine as _;
+        let record = self.get_response(response_id)?;
+        let (body_encoding, body_payload) = match record.body_blob_id {
+            Some(blob_id) => {
+                let (_, bytes) = self.read_blob_all(blob_id)?;
+                if !bytes.contains(&0) {
+                    if let Ok(text) = std::str::from_utf8(&bytes) {
+                        ("utf8", Some(text.to_string()))
+                    } else {
+                        ("base64", Some(base64::engine::general_purpose::STANDARD.encode(&bytes)))
+                    }
+                } else {
+                    ("base64", Some(base64::engine::general_purpose::STANDARD.encode(&bytes)))
+                }
+            }
+            None => ("none", None),
+        };
+
+        let doc = serde_json::json!({
+            "format_version": 1,
+            "entity_type": "response",
+            "id": record.id,
+            "status_code": record.status_code,
+            "status_text": record.status_text,
+            "http_version": record.http_version,
+            "headers": record.headers,
+            "raw_headers": record.raw_headers,
+            "content_type": record.content_type,
+            "body_size": record.body_size,
+            "body_hash": record.body_hash,
+            "timing": record.timing,
+            "received_at": record.received_at,
+            "is_saved_example": record.is_saved_example,
+            "example_name": record.example_name,
+            "body_encoding": body_encoding,
+            "body": body_payload,
+        });
+
+        Ok(serde_json::to_string_pretty(&doc)?)
+    }
+
+    /// Imports a portable versioned response JSON document into `request_id`'s history with a fresh UUIDv7.
+    pub fn import_response_json(
+        &self,
+        request_id: RequestId,
+        raw_json: &str,
+        client_id: apio_domain::ClientId,
+    ) -> Result<ResponseRecord, StorageError> {
+        use base64::Engine as _;
+        let val: serde_json::Value = serde_json::from_str(raw_json)?;
+        let project_id: ProjectId = self.with_conn(|conn| {
+            let pid_str: String = conn
+                .query_row(
+                    "SELECT project_id FROM requests WHERE id = ?1 AND deleted = 0",
+                    params![request_id.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| StorageError::NotFound {
+                    entity_type: "request",
+                    id: request_id.to_string(),
+                })?;
+            Ok(pid_str.parse()?)
+        })?;
+
+        let content_type = val
+            .get("content_type")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        let encoding = val
+            .get("body_encoding")
+            .and_then(|v| v.as_str())
+            .unwrap_or("none");
+
+        let body_bytes: Option<Vec<u8>> = match (encoding, val.get("body").and_then(|v| v.as_str()))
+        {
+            ("utf8", Some(text)) => Some(text.as_bytes().to_vec()),
+            ("base64", Some(b64)) => {
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| {
+                        StorageError::InvalidRelocationTarget(format!("invalid base64 body: {e}"))
+                    })?;
+                Some(decoded)
+            }
+            _ => None,
+        };
+
+        let blob_meta = match body_bytes {
+            Some(bytes) if !bytes.is_empty() => {
+                Some(self.write_blob(Cursor::new(bytes), content_type.as_deref(), None)?)
+            }
+            _ => None,
+        };
+
+        let status_code = val
+            .get("status_code")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(200) as u16;
+        let status_text = val
+            .get("status_text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("OK")
+            .to_string();
+        let http_version = val
+            .get("http_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("HTTP/1.1")
+            .to_string();
+        let headers: Vec<(String, String)> = val
+            .get("headers")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let raw_headers = val
+            .get("raw_headers")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+        let timing: ResponseTiming = val
+            .get("timing")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or(ResponseTiming {
+                dns_ms: None,
+                ttfb_ms: None,
+                download_ms: None,
+                total_ms: 0,
+            });
+        let example_name = val
+            .get("example_name")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+
+        let now = Utc::now();
+        let record = ResponseRecord {
+            id: ResponseId::new_v7(),
+            request_id,
+            project_id,
+            status_code,
+            status_text,
+            http_version,
+            headers,
+            raw_headers,
+            content_type,
+            body_size: blob_meta.as_ref().map(|m| m.total_size).unwrap_or(0),
+            body_hash: blob_meta.as_ref().map(|m| m.blake3_hash.clone()),
+            body_blob_id: blob_meta.as_ref().map(|m| m.id),
+            timing,
+            received_at: now,
+            is_saved_example: example_name.is_some(),
+            example_name,
+            sync_enabled: false,
+            meta: EntityMeta::new(client_id),
+        };
+
+        self.insert_response(&record, &serde_json::json!({ "imported": true }))?;
+        Ok(record)
+    }
 }
 
 struct RawResponseRow {
@@ -297,5 +586,95 @@ mod tests {
         assert_ne!(patched.id, orig.id);
         let (_, bytes) = db.read_blob_all(patched.id).unwrap();
         assert_eq!(bytes, b"Hello Rust!");
+    }
+
+    #[test]
+    fn default_headers_and_response_example_export_import_delete_and_large_stream() {
+        let dir = tempdir().unwrap();
+        let db = SqliteDatabase::open(dir.path().join("phase4.db")).unwrap();
+        let cid = db.ensure_client_id().unwrap();
+
+        let p = db.create_project("RespProj", "", cid).unwrap();
+        let c = db.create_collection(p.id, "Col", "", cid).unwrap();
+        let r = db
+            .create_request(c.id, "Get Data", apio_domain::HttpMethod::Get, "https://example.test", cid)
+            .unwrap();
+
+        // Newly created request automatically gets editable/deletable default headers
+        assert!(r.headers.iter().any(|h| h.name == "Accept" && h.is_default));
+        assert!(r.headers.iter().any(|h| h.name == "User-Agent" && h.is_default));
+
+        // Large synthetic 6 MiB binary payload streams across 6 x 1 MiB SQLite chunks cleanly
+        let big_payload: Vec<u8> = (0..(6 * 1024 * 1024))
+            .map(|i| ((i * 31) & 0xFF) as u8)
+            .collect();
+        let expected_hash = blake3::hash(&big_payload).to_hex().to_string();
+        let big_blob = db
+            .write_blob(
+                Cursor::new(&big_payload),
+                Some("application/octet-stream"),
+                Some("big.bin"),
+            )
+            .unwrap();
+        assert_eq!(big_blob.chunk_count, 6);
+        assert_eq!(big_blob.blake3_hash, expected_hash);
+
+        // Random-access slice near the 5.5 MiB mark reads accurately without loading full blob
+        let slice = db
+            .read_blob_range(big_blob.id, 5 * 1024 * 1024 + 123, 512)
+            .unwrap();
+        assert_eq!(
+            slice.bytes,
+            big_payload[(5 * 1024 * 1024 + 123)..(5 * 1024 * 1024 + 123 + 512)]
+        );
+
+        // Save response as reusable example, toggle sync, export, import, and delete
+        let small_blob = db
+            .write_blob(Cursor::new(b"{\"ok\":true}"), Some("application/json"), None)
+            .unwrap();
+        let rec = ResponseRecord {
+            id: ResponseId::new_v7(),
+            request_id: r.id,
+            project_id: p.id,
+            status_code: 200,
+            status_text: "OK".into(),
+            http_version: "HTTP/1.1".into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            raw_headers: Some("HTTP/1.1 200 OK\r\ncontent-type: application/json".into()),
+            content_type: Some("application/json".into()),
+            body_size: small_blob.total_size,
+            body_hash: Some(small_blob.blake3_hash),
+            body_blob_id: Some(small_blob.id),
+            timing: ResponseTiming {
+                dns_ms: None,
+                ttfb_ms: Some(12),
+                download_ms: Some(3),
+                total_ms: 15,
+            },
+            received_at: Utc::now(),
+            is_saved_example: false,
+            example_name: None,
+            sync_enabled: false,
+            meta: EntityMeta::new(cid),
+        };
+        db.insert_response(&rec, &serde_json::json!({})).unwrap();
+
+        let saved = db
+            .save_response_as_example(rec.id, "Happy Path 200", true, cid)
+            .unwrap();
+        assert!(saved.is_saved_example);
+        assert_eq!(saved.example_name.as_deref(), Some("Happy Path 200"));
+        assert!(saved.sync_enabled);
+
+        let exported_json = db.export_response_json(saved.id).unwrap();
+        let imported = db.import_response_json(r.id, &exported_json, cid).unwrap();
+        assert_ne!(imported.id, saved.id);
+        assert_eq!(imported.status_code, 200);
+        assert_eq!(imported.body_size, saved.body_size);
+
+        // Delete unsynced response -> cleanly removed with no tombstone
+        let tombstone_created = db.delete_response(imported.id, cid).unwrap();
+        assert!(!tombstone_created);
+        assert_eq!(db.list_request_responses(r.id, None, 10).unwrap().len(), 1);
     }
 }
