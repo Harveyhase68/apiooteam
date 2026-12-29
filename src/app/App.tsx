@@ -23,6 +23,10 @@ import {
 } from "../features/dialogs/Dialogs";
 import { EntitySettingsModal } from "../features/entity-settings/EntitySettingsModal";
 import { AppSettingsModal } from "../features/settings/AppSettingsModal";
+import {
+  ImportExportModal,
+  type InitialExportTarget,
+} from "../features/import-export/ImportExportModal";
 
 export function App() {
   const {
@@ -72,6 +76,10 @@ export function App() {
   const [creatingTargetId, setCreatingTargetId] = useState<string | null>(null);
   const [newItemName, setNewItemName] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [importExportModal, setImportExportModal] = useState<{
+    mode: "export" | "import";
+    target?: InitialExportTarget | null;
+  } | null>(null);
   const [entitySettings, setEntitySettings] = useState<{
     kind: "project" | "collection";
     id: string;
@@ -108,6 +116,8 @@ export function App() {
   const draftTimerRef = useRef<number | null>(null);
   const allowWindowCloseRef = useRef(false);
   const sessionHydratedRef = useRef(false);
+  const openSeqRef = useRef(0);
+  const recentOpenRef = useRef<{ id: string; ts: number }>({ id: "", ts: 0 });
 
   const refreshTree = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -128,12 +138,24 @@ export function App() {
 
   const handleOpenRequest = useCallback(
     async (requestId: string) => {
+      const now = Date.now();
+      if (
+        recentOpenRef.current.id === requestId &&
+        now - recentOpenRef.current.ts < 250
+      ) {
+        return;
+      }
+      recentOpenRef.current = { id: requestId, ts: now };
+
       if (!isTauriRuntime()) return;
+      const seq = ++openSeqRef.current;
       try {
         const doc = await api.getRequestDocument(requestId);
+        if (openSeqRef.current !== seq) return;
         openRequestTab(doc);
         loadHistory(requestId);
       } catch (err) {
+        if (openSeqRef.current !== seq) return;
         setStatusMessage(`Failed to open request: ${String(err)}`);
       }
     },
@@ -635,6 +657,9 @@ export function App() {
           setStatusMessage("Reverted to last committed revision.");
         }}
         onCycleTheme={handleCycleTheme}
+        onOpenImportExport={() =>
+          setImportExportModal({ mode: "export", target: null })
+        }
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -701,6 +726,12 @@ export function App() {
               }}
               onOpenEntitySettings={(kind, id) =>
                 setEntitySettings({ kind, id })
+              }
+              onExport={(kind, id, name) =>
+                setImportExportModal({
+                  mode: "export",
+                  target: { kind, id, name },
+                })
               }
               onRename={async (kind, id, newName) => {
                 if (!isTauriRuntime()) return;
@@ -1145,6 +1176,34 @@ export function App() {
             setStatusMessage(summary);
           }}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {importExportModal && (
+        <ImportExportModal
+          tree={tree}
+          initialMode={importExportModal.mode}
+          initialExportTarget={importExportModal.target}
+          onImported={async (summary) => {
+            await refreshTree();
+            if (activeDocument) {
+              try {
+                openRequestTab(
+                  await api.getRequestDocument(activeDocument.request.id),
+                );
+              } catch {
+                // Active document unchanged or deleted
+              }
+            }
+            setStatusMessage(
+              `Imported ${summary.projects_imported} project(s), ${summary.collections_imported} collection(s), ${summary.requests_imported} request(s), ${summary.responses_imported} response(s)` +
+                (summary.skipped_count > 0
+                  ? ` (${summary.skipped_count} skipped)`
+                  : "") +
+                ".",
+            );
+          }}
+          onClose={() => setImportExportModal(null)}
         />
       )}
     </div>

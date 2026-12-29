@@ -50,6 +50,7 @@ interface ProjectTreeProps {
   onCreateCollection: (projectId: string) => void;
   onCreateRequest: (projectId: string, collectionId: string) => void;
   onOpenEntitySettings: (kind: "project" | "collection", id: string) => void;
+  onExport: (kind: "project" | "collection" | "request", id: string, name: string) => void;
   onRename: (kind: "project" | "collection" | "request", id: string, newName: string) => void;
   onDuplicate: (kind: "project" | "collection" | "request", id: string, name: string) => void;
   onDelete: (kind: "project" | "collection" | "request", id: string, name: string) => void;
@@ -76,6 +77,7 @@ export function ProjectTree({
   onCreateCollection,
   onCreateRequest,
   onOpenEntitySettings,
+  onExport,
   onRename,
   onDuplicate,
   onDelete,
@@ -448,9 +450,19 @@ export function ProjectTree({
                                 return (
                                   <div
                                     key={req.id}
-                                    draggable
+                                    draggable={!isRenamingReq}
+                                    onMouseDown={(e) => {
+                                      if (e.button === 0 && !isRenamingReq) {
+                                        onOpenRequest(req.id);
+                                      }
+                                    }}
+                                    onClick={() => {
+                                      if (!isRenamingReq) onOpenRequest(req.id);
+                                    }}
                                     onDragStart={(e) => {
                                       e.stopPropagation();
+                                      e.dataTransfer.effectAllowed = "move";
+                                      e.dataTransfer.setData("text/plain", req.id);
                                       setDragItem({
                                         kind: "request",
                                         id: req.id,
@@ -486,7 +498,7 @@ export function ProjectTree({
                                         hasDraft: req.save_state === "draft",
                                       })
                                     }
-                                    className={`group flex items-center gap-1 rounded px-1.5 py-1 text-xs hover:bg-[var(--bg-subtle)] ${
+                                    className={`group flex cursor-pointer select-none items-center gap-1 rounded px-1.5 py-1 text-xs hover:bg-[var(--bg-subtle)] ${
                                       dropHighlightId === req.id
                                         ? "border-t-2 border-[var(--accent)]"
                                         : ""
@@ -508,6 +520,8 @@ export function ProjectTree({
                                       <input
                                         autoFocus
                                         value={renaming.value}
+                                        onMouseDown={(e) => e.stopPropagation()}
+                                        onClick={(e) => e.stopPropagation()}
                                         onChange={(e) =>
                                           setRenaming({
                                             ...renaming,
@@ -525,7 +539,10 @@ export function ProjectTree({
                                     ) : (
                                       <button
                                         type="button"
-                                        onClick={() => onOpenRequest(req.id)}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onOpenRequest(req.id);
+                                        }}
                                         className="flex-1 truncate text-left"
                                       >
                                         {req.name}
@@ -536,6 +553,7 @@ export function ProjectTree({
                                     <button
                                       type="button"
                                       aria-label={`Request menu for ${req.name}`}
+                                      onMouseDown={(e) => e.stopPropagation()}
                                       onClick={(e) =>
                                         openMenu(e, {
                                           kind: "request",
@@ -667,6 +685,18 @@ export function ProjectTree({
             )}
 
             <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+            <button
+              type="button"
+              onClick={() => {
+                const t = menu.target;
+                setMenu(null);
+                onExport(t.kind, t.id, t.name);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-[var(--bg-subtle)]"
+            >
+              <Copy className="h-3.5 w-3.5" /> Export JSON...
+            </button>
 
             <button
               type="button"

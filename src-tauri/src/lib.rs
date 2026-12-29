@@ -1,4 +1,5 @@
 mod http_commands;
+mod repo_commands;
 
 use apio_domain::{
     AppInfo, BlobId, ClientId, Collection, CollectionId, HttpMethod, KeyboardShortcuts, Project,
@@ -673,6 +674,11 @@ pub fn run() {
             http_commands::oauth2_start_auth_code_pkce,
             http_commands::oauth2_get_token_status,
             http_commands::oauth2_clear_token_cache,
+            repo_commands::export_project_to_dir,
+            repo_commands::export_collection_to_dir,
+            repo_commands::export_request_to_dir,
+            repo_commands::inspect_import_path,
+            repo_commands::execute_import_path,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ApiOTeam");

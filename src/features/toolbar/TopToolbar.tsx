@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ArrowLeftRight,
   ChevronDown,
   Moon,
   PanelLeftClose,
@@ -34,6 +35,7 @@ interface TopToolbarProps {
   onSave: () => void;
   onSaveAs: () => void;
   onDiscardDraft: () => void;
+  onOpenImportExport: () => void;
   onCycleTheme: () => void;
   onOpenSettings: () => void;
 }
@@ -56,6 +58,7 @@ export function TopToolbar({
   onSave,
   onSaveAs,
   onDiscardDraft,
+  onOpenImportExport,
   onCycleTheme,
   onOpenSettings,
 }: TopToolbarProps) {
@@ -247,6 +250,16 @@ export function TopToolbar({
         </div>
 
         <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+
+        <button
+          type="button"
+          onClick={onOpenImportExport}
+          title="Import or Export portable JSON repositories, collections, and requests"
+          aria-label="Import and Export"
+          className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-xs font-medium hover:bg-[var(--bg-hover)]"
+        >
+          <ArrowLeftRight className="h-3.5 w-3.5" /> Import / Export
+        </button>
 
         <span
           title="Synchronization is always explicit & user-triggered (Phase 6)"

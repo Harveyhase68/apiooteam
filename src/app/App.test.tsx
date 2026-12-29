@@ -1,10 +1,11 @@
 import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import { App } from "./App";
+import { ProjectTree } from "../features/sidebar/ProjectTree";
 import { DEFAULT_SHORTCUTS } from "../ipc/types";
 import { useUiStore } from "../stores/useUiStore";
 
-describe("ApiOTeam Phase 2 Desktop Shell & Project Management", () => {
+describe("ApiOTeam Desktop Shell, Sidebar & Import/Export", () => {
   beforeEach(() => {
     useUiStore.setState({
       appInfo: {
@@ -120,6 +121,77 @@ describe("ApiOTeam Phase 2 Desktop Shell & Project Management", () => {
     expect(
       screen.queryByRole("dialog", { name: "Application Settings" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("opens Portable JSON Import / Export modal from toolbar and switches tabs", () => {
+    render(<App />);
+    fireEvent.click(screen.getByLabelText("Import and Export"));
+
+    expect(
+      screen.getByRole("dialog", { name: "Import and Export JSON Repository" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("format_version: 1")).toBeInTheDocument();
+    expect(screen.getByText("Complete Project Repository")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Import$/i }));
+    expect(
+      screen.getByText(
+        /Repository Folder, Project\/Collection Folder, or JSON File Path/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Inspect/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Close import export modal"));
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Import and Export JSON Repository",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("selects a request on a single left mouseDown anywhere on the row including the HTTP method badge", () => {
+    const onOpenRequest = vi.fn();
+    const state = useUiStore.getState();
+
+    render(
+      <ProjectTree
+        tree={state.tree}
+        width={268}
+        expandedProjects={{ "proj-1": true }}
+        expandedCollections={{ "col-1": true }}
+        selectedProjectId="proj-1"
+        selectedCollectionId="col-1"
+        selectedRequestId="req-1"
+        onToggleProject={vi.fn()}
+        onToggleCollection={vi.fn()}
+        onSelectProject={vi.fn()}
+        onSelectCollection={vi.fn()}
+        onOpenRequest={onOpenRequest}
+        onCreateCollection={vi.fn()}
+        onCreateRequest={vi.fn()}
+        onOpenEntitySettings={vi.fn()}
+        onExport={vi.fn()}
+        onRename={vi.fn()}
+        onDuplicate={vi.fn()}
+        onDelete={vi.fn()}
+        onSaveRequestAs={vi.fn()}
+        onDiscardRequestDraft={vi.fn()}
+        onMoveRequest={vi.fn()}
+        onReorderRequests={vi.fn()}
+        onReorderCollections={vi.fn()}
+      />,
+    );
+
+    // Clicking directly on the "POST" method badge selects immediately on mouseDown
+    fireEvent.mouseDown(screen.getByText("POST"), { button: 0 });
+    expect(onOpenRequest).toHaveBeenCalledWith("req-2");
+
+    // Clicking the overflow menu button does NOT trigger request selection
+    onOpenRequest.mockClear();
+    fireEvent.mouseDown(screen.getByLabelText("Request menu for Create Receipt"), {
+      button: 0,
+    });
+    expect(onOpenRequest).not.toHaveBeenCalled();
   });
 
   it("reorders and cycles open request tabs in the UI store", () => {

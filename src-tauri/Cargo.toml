@@ -20,6 +20,7 @@ tauri-build.workspace = true
 [dependencies]
 apio-domain.workspace = true
 apio-http.workspace = true
+apio-repo-format.workspace = true
 apio-secrets.workspace = true
 apio-storage-sqlite.workspace = true
 chrono.workspace = true

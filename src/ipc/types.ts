@@ -454,3 +454,66 @@ export interface UiSessionPayload {
   sidebarCollapsed: boolean;
   historyCollapsed: boolean;
 }
+
+export type ResponseExportScopeDto =
+  | "none"
+  | "saved_examples_only"
+  | "synced_only"
+  | "all";
+
+export interface ExportSummaryDto {
+  target_dir: string;
+  format_version: number;
+  projects_exported: number;
+  collections_exported: number;
+  requests_exported: number;
+  responses_exported: number;
+  assets_exported: number;
+  tombstones_exported: number;
+}
+
+export type ImportScopeDto = "repository" | "project" | "collection" | "request";
+
+export type CollisionStrategyDto = "skip" | "import_as_copy" | "overwrite";
+
+export type ImportCollisionDto =
+  | {
+      kind: "duplicate_active";
+      entity_type: EntityKind;
+      entity_id: string;
+      incoming_name: string;
+      existing_name: string;
+      incoming_revision: number;
+      existing_revision: number;
+    }
+  | {
+      kind: "deleted_tombstone";
+      entity_type: EntityKind;
+      entity_id: string;
+      incoming_name: string;
+      deleted_at: string;
+    };
+
+export interface ImportPreflightReportDto {
+  scope: ImportScopeDto;
+  format_version: number;
+  projects_count: number;
+  collections_count: number;
+  requests_count: number;
+  responses_count: number;
+  tombstones_count: number;
+  collisions: ImportCollisionDto[];
+  warnings: string[];
+}
+
+export interface ImportSummaryDto {
+  scope: ImportScopeDto;
+  projects_imported: number;
+  collections_imported: number;
+  requests_imported: number;
+  responses_imported: number;
+  tombstones_imported: number;
+  skipped_count: number;
+  remapped_uuids: number;
+}
+

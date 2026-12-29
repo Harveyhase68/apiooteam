@@ -4,8 +4,12 @@ import type {
   BlobInfoDto,
   BlobWindowDto,
   CollectionEntity,
+  CollisionStrategyDto,
   EffectiveVariableDto,
   ExecutionOutputDto,
+  ExportSummaryDto,
+  ImportPreflightReportDto,
+  ImportSummaryDto,
   KeyboardShortcuts,
   OAuth2TokenStatusDto,
   PkceMethod,
@@ -13,6 +17,7 @@ import type {
   RelocationReport,
   RequestDocument,
   RequestEntity,
+  ResponseExportScopeDto,
   ResponseRecordDto,
   SecretRef,
   ThemePreference,
@@ -361,4 +366,60 @@ export const api = {
 
   saveUiSession: (session: UiSessionPayload): Promise<void> =>
     invoke<void>("save_ui_session", { session }),
+
+  // Portable JSON Repository Export & Import (Phase 5)
+  exportProjectToDir: (
+    projectId: string,
+    targetDir: string,
+    includeResponses: ResponseExportScopeDto,
+    compressAssets: boolean,
+  ): Promise<ExportSummaryDto> =>
+    invoke<ExportSummaryDto>("export_project_to_dir", {
+      projectId,
+      targetDir,
+      includeResponses,
+      compressAssets,
+    }),
+
+  exportCollectionToDir: (
+    collectionId: string,
+    targetDir: string,
+    includeResponses: ResponseExportScopeDto,
+    compressAssets: boolean,
+  ): Promise<ExportSummaryDto> =>
+    invoke<ExportSummaryDto>("export_collection_to_dir", {
+      collectionId,
+      targetDir,
+      includeResponses,
+      compressAssets,
+    }),
+
+  exportRequestToDir: (
+    requestId: string,
+    targetDir: string,
+    includeResponses: ResponseExportScopeDto,
+    compressAssets: boolean,
+  ): Promise<ExportSummaryDto> =>
+    invoke<ExportSummaryDto>("export_request_to_dir", {
+      requestId,
+      targetDir,
+      includeResponses,
+      compressAssets,
+    }),
+
+  inspectImportPath: (sourcePath: string): Promise<ImportPreflightReportDto> =>
+    invoke<ImportPreflightReportDto>("inspect_import_path", { sourcePath }),
+
+  executeImportPath: (params: {
+    sourcePath: string;
+    collisionStrategy: CollisionStrategyDto;
+    targetProjectId?: string | null;
+    targetCollectionId?: string | null;
+  }): Promise<ImportSummaryDto> =>
+    invoke<ImportSummaryDto>("execute_import_path", {
+      sourcePath: params.sourcePath,
+      collisionStrategy: params.collisionStrategy,
+      targetProjectId: params.targetProjectId ?? null,
+      targetCollectionId: params.targetCollectionId ?? null,
+    }),
 };

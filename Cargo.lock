@@ -119,6 +119,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "apio-repo-format"
+version = "0.1.0"
+dependencies = [
+ "apio-domain",
+ "apio-storage-sqlite",
+ "blake3",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "uuid",
+ "zstd 0.13.6",
+]
+
+[[package]]
 name = "apio-secrets"
 version = "0.1.0"
 dependencies = [
@@ -152,6 +168,7 @@ version = "0.1.0"
 dependencies = [
  "apio-domain",
  "apio-http",
+ "apio-repo-format",
  "apio-secrets",
  "apio-storage-sqlite",
  "chrono",
