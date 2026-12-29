@@ -1,12 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppInfo,
+  BlobInfoDto,
+  BlobWindowDto,
   CollectionEntity,
+  EffectiveVariableDto,
+  ExecutionOutputDto,
   KeyboardShortcuts,
+  OAuth2TokenStatusDto,
+  PkceMethod,
   ProjectEntity,
   RelocationReport,
   RequestDocument,
   RequestEntity,
+  ResponseRecordDto,
   SecretRef,
   ThemePreference,
   TreeOverview,
@@ -165,6 +172,117 @@ export const api = {
 
   deleteRequest: (requestId: string): Promise<boolean> =>
     invoke<boolean>("delete_request", { requestId }),
+
+  // HTTP Execution & Response History
+  executeHttpRequest: (request: RequestEntity): Promise<ExecutionOutputDto> =>
+    invoke<ExecutionOutputDto>("execute_http_request", { request }),
+
+  cancelHttpRequest: (requestId: string): Promise<boolean> =>
+    invoke<boolean>("cancel_http_request", { requestId }),
+
+  listRequestResponses: (
+    requestId: string,
+    beforeId?: string | null,
+    limit?: number,
+  ): Promise<ResponseRecordDto[]> =>
+    invoke<ResponseRecordDto[]>("list_request_responses", {
+      requestId,
+      beforeId: beforeId ?? null,
+      limit: limit ?? 10,
+    }),
+
+  getResponsePreview: (responseId: string): Promise<ExecutionOutputDto> =>
+    invoke<ExecutionOutputDto>("get_response_preview", { responseId }),
+
+  // Binary BLOB & HEX Editor
+  uploadBinaryBlob: (
+    bytes: number[],
+    mimeType?: string | null,
+    filename?: string | null,
+  ): Promise<BlobInfoDto> =>
+    invoke<BlobInfoDto>("upload_binary_blob", {
+      bytes,
+      mimeType: mimeType ?? null,
+      filename: filename ?? null,
+    }),
+
+  readBlobWindow: (
+    blobId: string,
+    offset: number,
+    len: number,
+  ): Promise<BlobWindowDto> =>
+    invoke<BlobWindowDto>("read_blob_window", { blobId, offset, len }),
+
+  patchBinaryBlob: (
+    blobId: string,
+    offset: number,
+    bytes: number[],
+  ): Promise<BlobInfoDto> =>
+    invoke<BlobInfoDto>("patch_binary_blob", { blobId, offset, bytes }),
+
+  // Inline Variable Preview & Popover CRUD
+  getEffectiveVariables: (
+    projectId: string,
+    collectionId: string,
+  ): Promise<EffectiveVariableDto[]> =>
+    invoke<EffectiveVariableDto[]>("get_effective_variables", {
+      projectId,
+      collectionId,
+    }),
+
+  upsertInlineVariable: (
+    scope: "project" | "collection",
+    entityId: string,
+    name: string,
+    value: string,
+    isSecret: boolean,
+  ): Promise<void> =>
+    invoke<void>("upsert_inline_variable", {
+      scope,
+      entityId,
+      name,
+      value,
+      isSecret,
+    }),
+
+  deleteInlineVariable: (
+    scope: "project" | "collection",
+    entityId: string,
+    name: string,
+  ): Promise<void> =>
+    invoke<void>("delete_inline_variable", { scope, entityId, name }),
+
+  // OAuth 2.0 Flows & Token Cache
+  oauth2FetchClientCredentials: (params: {
+    tokenUrl: string;
+    clientId: string;
+    clientSecretRef: SecretRef | null;
+    scopes: string[];
+    audience: string | null;
+    tokenCacheRef: SecretRef;
+  }): Promise<OAuth2TokenStatusDto> =>
+    invoke<OAuth2TokenStatusDto>("oauth2_fetch_client_credentials", params),
+
+  oauth2StartAuthCodePkce: (params: {
+    authUrl: string;
+    tokenUrl: string;
+    clientId: string;
+    clientSecretRef: SecretRef | null;
+    scopes: string[];
+    usePkce: boolean;
+    pkceMethod: PkceMethod;
+    audience: string | null;
+    tokenCacheRef: SecretRef;
+  }): Promise<OAuth2TokenStatusDto> =>
+    invoke<OAuth2TokenStatusDto>("oauth2_start_auth_code_pkce", params),
+
+  oauth2GetTokenStatus: (
+    tokenCacheRef: SecretRef,
+  ): Promise<OAuth2TokenStatusDto> =>
+    invoke<OAuth2TokenStatusDto>("oauth2_get_token_status", { tokenCacheRef }),
+
+  oauth2ClearTokenCache: (tokenCacheRef: SecretRef): Promise<void> =>
+    invoke<void>("oauth2_clear_token_cache", { tokenCacheRef }),
 
   // OS Keyring secrets
   setSecretValue: (secretRef: SecretRef, value: string): Promise<void> =>

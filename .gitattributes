@@ -1,0 +1,8 @@
+# Enforce consistent LF line endings for SQL migrations and source files across Windows/Linux/macOS
+*.sql text eol=lf
+*.rs text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.md text eol=lf

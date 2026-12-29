@@ -19,11 +19,18 @@ tauri-build.workspace = true
 
 [dependencies]
 apio-domain.workspace = true
+apio-http.workspace = true
 apio-secrets.workspace = true
 apio-storage-sqlite.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true

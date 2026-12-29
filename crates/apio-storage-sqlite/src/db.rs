@@ -61,10 +61,22 @@ impl SqliteDatabase {
 
         let mut conn = Connection::open(&path)?;
         configure_connection(&conn)?;
-        run_migrations(&mut conn)?;
+        run_migrations(&mut conn, &path)?;
 
         Ok(Self {
             inner: Mutex::new(DbInner { path, conn }),
+        })
+    }
+
+    /// Returns the currently applied SQLite schema migration version.
+    pub fn schema_version(&self) -> Result<i64, StorageError> {
+        self.with_conn(|conn| {
+            let ver: Option<i64> = conn.query_row(
+                "SELECT MAX(version) FROM schema_migrations",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(ver.unwrap_or(0))
         })
     }
 
@@ -306,7 +318,11 @@ fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
+fn normalize_sql_newlines(sql: &str) -> String {
+    sql.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn run_migrations(conn: &mut Connection, db_path: &Path) -> Result<(), StorageError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version    INTEGER PRIMARY KEY,
@@ -316,8 +332,44 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         );",
     )?;
 
+    let current_version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let has_pending = MIGRATIONS.iter().any(|m| m.version > current_version);
+
+    // Before upgrading an existing database to a newer schema version, create a crash-safe backup.
+    if current_version > 0 && has_pending && db_path.exists() {
+        let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let backup_name = format!(
+            "{}.bak-v{}-{}",
+            db_path
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_else(|| "apioteam.db".to_string()),
+            current_version,
+            ts
+        );
+        let backup_path = db_path.with_file_name(backup_name);
+        if !backup_path.exists() {
+            let _ = conn.execute(
+                "VACUUM INTO ?1",
+                params![backup_path.to_string_lossy().as_ref()],
+            );
+        }
+    }
+
     for migration in MIGRATIONS {
-        let checksum = blake3::hash(migration.sql.as_bytes()).to_hex().to_string();
+        let normalized_sql = normalize_sql_newlines(migration.sql);
+        let normalized_checksum = blake3::hash(normalized_sql.as_bytes()).to_hex().to_string();
+        let raw_checksum = blake3::hash(migration.sql.as_bytes()).to_hex().to_string();
+        let crlf_sql = normalized_sql.replace('\n', "\r\n");
+        let crlf_checksum = blake3::hash(crlf_sql.as_bytes()).to_hex().to_string();
+
         let existing: Option<String> = conn
             .query_row(
                 "SELECT checksum FROM schema_migrations WHERE version = ?1",
@@ -327,24 +379,32 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
             .optional()?;
 
         if let Some(stored_checksum) = existing {
-            if stored_checksum != checksum {
-                return Err(StorageError::MigrationChecksumMismatch {
-                    version: migration.version,
-                    name: migration.name.to_string(),
-                });
+            if stored_checksum == normalized_checksum {
+                continue;
             }
-            continue;
+            // Transparently accept & heal legacy CRLF/LF checksums across Windows/Linux/macOS checkouts
+            if stored_checksum == raw_checksum || stored_checksum == crlf_checksum {
+                conn.execute(
+                    "UPDATE schema_migrations SET checksum = ?2 WHERE version = ?1",
+                    params![migration.version, normalized_checksum],
+                )?;
+                continue;
+            }
+            return Err(StorageError::MigrationChecksumMismatch {
+                version: migration.version,
+                name: migration.name.to_string(),
+            });
         }
 
         let tx = conn.transaction()?;
-        tx.execute_batch(migration.sql)?;
+        tx.execute_batch(&normalized_sql)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, name, checksum, applied_at)
              VALUES (?1, ?2, ?3, ?4)",
             params![
                 migration.version,
                 migration.name,
-                checksum,
+                normalized_checksum,
                 Utc::now().to_rfc3339()
             ],
         )?;

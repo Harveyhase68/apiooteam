@@ -1,3 +1,5 @@
+mod http_commands;
+
 use apio_domain::{
     AppInfo, BlobId, ClientId, Collection, CollectionId, HttpMethod, KeyboardShortcuts, Project,
     ProjectId, Request, RequestDocument, RequestId, SecretRef, ThemePreference, TreeOverview,
@@ -6,10 +8,12 @@ use apio_domain::{
 use apio_secrets::{OsKeyringStore, SecretStore};
 use apio_storage_sqlite::{BootstrapConfig, RelocationReport, SqliteDatabase};
 use secrecy::SecretString;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::http::{Response as HttpResponse, StatusCode};
 use tauri::{Manager, State};
+use tokio_util::sync::CancellationToken;
 
 pub struct AppState {
     pub db: Arc<SqliteDatabase>,
@@ -17,6 +21,7 @@ pub struct AppState {
     pub bootstrap_file: PathBuf,
     pub is_portable: bool,
     pub client_id: ClientId,
+    pub in_flight: Mutex<HashMap<RequestId, CancellationToken>>,
 }
 
 #[tauri::command]
@@ -588,6 +593,7 @@ pub fn run() {
                 bootstrap_file: location.bootstrap_file,
                 is_portable: location.is_portable,
                 client_id,
+                in_flight: Mutex::new(HashMap::new()),
             });
 
             Ok(())
@@ -634,6 +640,20 @@ pub fn run() {
             save_keyboard_shortcuts,
             get_ui_session,
             save_ui_session,
+            http_commands::execute_http_request,
+            http_commands::cancel_http_request,
+            http_commands::list_request_responses,
+            http_commands::get_response_preview,
+            http_commands::upload_binary_blob,
+            http_commands::read_blob_window,
+            http_commands::patch_binary_blob,
+            http_commands::get_effective_variables,
+            http_commands::upsert_inline_variable,
+            http_commands::delete_inline_variable,
+            http_commands::oauth2_fetch_client_credentials,
+            http_commands::oauth2_start_auth_code_pkce,
+            http_commands::oauth2_get_token_status,
+            http_commands::oauth2_clear_token_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ApiOTeam");

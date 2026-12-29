@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Copy,
   History,
   PanelBottomClose,
   PanelBottomOpen,
-  Redo2,
-  Save,
-  Undo2,
 } from "lucide-react";
 import { matchesShortcut } from "./shortcuts";
 import { api, isTauriRuntime } from "../ipc/commands";
 import type {
-  HttpMethodDto,
+  ExecutionOutputDto,
   KeyboardShortcuts,
   RequestEntity,
+  ResponseRecordDto,
   ThemePreference,
   UncommittedDraftSummary,
 } from "../ipc/types";
@@ -22,6 +19,7 @@ import { useUiStore } from "../stores/useUiStore";
 import { TopToolbar } from "../features/toolbar/TopToolbar";
 import { ProjectTree } from "../features/sidebar/ProjectTree";
 import { RequestTabBar } from "../features/tabs/RequestTabBar";
+import { RequestEditorPane } from "../features/request-editor/RequestEditorPane";
 import {
   ConfirmDeleteModal,
   SaveAsModal,
@@ -30,43 +28,10 @@ import {
 import { EntitySettingsModal } from "../features/entity-settings/EntitySettingsModal";
 import { AppSettingsModal } from "../features/settings/AppSettingsModal";
 
-const STANDARD_METHODS = [
-  "GET",
-  "POST",
-  "PUT",
-  "PATCH",
-  "DELETE",
-  "HEAD",
-  "OPTIONS",
-  "TRACE",
-  "CONNECT",
-] as const;
-
-function methodToLabel(method: HttpMethodDto): string {
-  return method.kind === "custom"
-    ? method.value ?? "CUSTOM"
-    : method.kind.toUpperCase();
-}
-
-function labelToMethod(label: string): HttpMethodDto {
-  const upper = label.trim().toUpperCase();
-  const lower = upper.toLowerCase();
-  if (
-    [
-      "get",
-      "post",
-      "put",
-      "patch",
-      "delete",
-      "head",
-      "options",
-      "trace",
-      "connect",
-    ].includes(lower)
-  ) {
-    return { kind: lower as HttpMethodDto["kind"] };
-  }
-  return { kind: "custom", value: upper || "GET" };
+function formatHistoryBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function App() {
@@ -136,6 +101,19 @@ export function App() {
     tabRequestId?: string;
   } | null>(null);
 
+  // Per-request HTTP execution & history state
+  const [sendingByRequest, setSendingByRequest] = useState<
+    Record<string, boolean>
+  >({});
+  const [responseByRequest, setResponseByRequest] = useState<
+    Record<string, ExecutionOutputDto | null>
+  >({});
+  const [errorByRequest, setErrorByRequest] = useState<
+    Record<string, string | null>
+  >({});
+  const [historyItems, setHistoryItems] = useState<ResponseRecordDto[]>([]);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+
   const draftTimerRef = useRef<number | null>(null);
   const allowWindowCloseRef = useRef(false);
   const sessionHydratedRef = useRef(false);
@@ -145,17 +123,30 @@ export function App() {
     setTree(await api.getTreeOverview());
   }, [setTree]);
 
+  const loadHistory = useCallback(async (requestId: string) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const items = await api.listRequestResponses(requestId, null, 10);
+      setHistoryItems(items);
+      setHistoryHasMore(items.length === 10);
+    } catch {
+      setHistoryItems([]);
+      setHistoryHasMore(false);
+    }
+  }, []);
+
   const handleOpenRequest = useCallback(
     async (requestId: string) => {
       if (!isTauriRuntime()) return;
       try {
         const doc = await api.getRequestDocument(requestId);
         openRequestTab(doc);
+        loadHistory(requestId);
       } catch (err) {
         setStatusMessage(`Failed to open request: ${String(err)}`);
       }
     },
-    [openRequestTab, setStatusMessage],
+    [loadHistory, openRequestTab, setStatusMessage],
   );
 
   // Theme application
@@ -169,7 +160,7 @@ export function App() {
     root.classList.toggle("dark", dark);
   }, [theme]);
 
-  // Initial backend hydration: app info, shortcuts, tree, and persisted UI session (open tabs + layout)
+  // Initial backend hydration: app info, shortcuts, tree, and persisted UI session
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
@@ -193,15 +184,18 @@ export function App() {
               const doc = await api.getRequestDocument(tabId);
               if (active) openRequestTab(doc);
             } catch {
-              // Skip deleted tabs gracefully
+              // Skip deleted tabs
             }
           }
           if (session.activeRequestId) {
             try {
               const doc = await api.getRequestDocument(session.activeRequestId);
-              if (active) openRequestTab(doc);
+              if (active) {
+                openRequestTab(doc);
+                loadHistory(session.activeRequestId);
+              }
             } catch {
-              // Ignore if active tab no longer exists
+              // Ignore if active tab was deleted
             }
           }
         }
@@ -215,6 +209,7 @@ export function App() {
     };
   }, [
     applySessionLayout,
+    loadHistory,
     openRequestTab,
     setAppInfo,
     setShortcuts,
@@ -239,7 +234,7 @@ export function App() {
     exportSessionPayload,
   ]);
 
-  // Intercept desktop window close when uncommitted drafts exist (never silently discard!)
+  // Intercept desktop window close when uncommitted drafts exist
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let unlisten: (() => void) | null = null;
@@ -257,7 +252,7 @@ export function App() {
             });
           }
         } catch {
-          // Allow close if backend check unavailable
+          // Allow close if check unavailable
         }
       })
       .then((fn) => {
@@ -297,6 +292,32 @@ export function App() {
       }
     }
   }, [activeDocument, openRequestTab, refreshTree, setStatusMessage]);
+
+  // Send active HTTP Request (executes current draft directly without forcing commit or sync)
+  const handleSendActiveRequest = useCallback(async () => {
+    if (!activeDocument || !isTauriRuntime()) return;
+    const req = activeDocument.request;
+    setSendingByRequest((s) => ({ ...s, [req.id]: true }));
+    setErrorByRequest((e) => ({ ...e, [req.id]: null }));
+    try {
+      const output = await api.executeHttpRequest(req);
+      setResponseByRequest((r) => ({ ...r, [req.id]: output }));
+      await loadHistory(req.id);
+      setStatusMessage(
+        `${output.response.status_code} ${output.response.status_text} · ${output.response.timing.total_ms} ms`,
+      );
+    } catch (err) {
+      setErrorByRequest((e) => ({ ...e, [req.id]: String(err) }));
+      setStatusMessage(`HTTP error: ${String(err)}`);
+    } finally {
+      setSendingByRequest((s) => ({ ...s, [req.id]: false }));
+    }
+  }, [activeDocument, loadHistory, setStatusMessage]);
+
+  const handleCancelActiveRequest = useCallback(async () => {
+    if (!activeDocument || !isTauriRuntime()) return;
+    await api.cancelHttpRequest(activeDocument.request.id).catch(() => {});
+  }, [activeDocument]);
 
   const handleUndo = useCallback(async () => {
     if (!isTauriRuntime() || !activeDocument?.can_undo) return;
@@ -344,6 +365,8 @@ export function App() {
       const nextId = closeTab(requestId);
       if (nextId && isTauriRuntime()) {
         await handleOpenRequest(nextId);
+      } else if (!nextId) {
+        setHistoryItems([]);
       }
     },
     [closeTab, handleOpenRequest, openTabs, selectedProjectId],
@@ -352,6 +375,11 @@ export function App() {
   // Configurable global keyboard shortcut engine
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (matchesShortcut(e, shortcuts.send_request)) {
+        e.preventDefault();
+        handleSendActiveRequest();
+        return;
+      }
       if (matchesShortcut(e, shortcuts.save_as)) {
         e.preventDefault();
         if (activeDocument) setSaveAsRequest(activeDocument.request);
@@ -411,9 +439,15 @@ export function App() {
         setSettingsOpen(true);
         return;
       }
-      // Only intercept global Undo/Redo when focus is not inside a modal input
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (!settingsOpen && !entitySettings && tag !== "TEXTAREA") {
+
+      const targetEl = e.target as HTMLElement | null;
+      const inCodeMirror = Boolean(targetEl?.closest?.(".cm-editor"));
+      if (
+        !settingsOpen &&
+        !entitySettings &&
+        !inCodeMirror &&
+        targetEl?.tagName !== "TEXTAREA"
+      ) {
         if (matchesShortcut(e, shortcuts.redo)) {
           if (activeDocument?.can_redo) {
             e.preventDefault();
@@ -441,6 +475,7 @@ export function App() {
     handleOpenRequest,
     handleRedo,
     handleRequestCloseTab,
+    handleSendActiveRequest,
     handleUndo,
     selectedCollectionId,
     selectedProjectId,
@@ -499,6 +534,7 @@ export function App() {
           const req = await api.createRequest(cid, trimmed, "GET", "");
           const doc = await api.getRequestDocument(req.id);
           openRequestTab(doc);
+          loadHistory(req.id);
         }
       }
       await refreshTree();
@@ -534,14 +570,12 @@ export function App() {
     }
   };
 
-  // Resizable Left Sidebar drag handle
   const startSidebarResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startWidth = sidebarWidth;
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: MouseEvent) =>
       setSidebarWidth(startWidth + (ev.clientX - startX));
-    };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -550,14 +584,12 @@ export function App() {
     window.addEventListener("mouseup", onUp);
   };
 
-  // Resizable Bottom History drag handle
   const startHistoryResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startY = e.clientY;
     const startHeight = historyHeight;
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: MouseEvent) =>
       setHistoryHeight(startHeight - (ev.clientY - startY));
-    };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -565,6 +597,8 @@ export function App() {
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
+
+  const activeReqId = activeDocument?.request.id ?? null;
 
   return (
     <div className="flex h-screen w-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -647,7 +681,7 @@ export function App() {
         </form>
       )}
 
-      {/* BODY: SIDEBAR + RESIZE HANDLE + MAIN WORKSPACE */}
+      {/* BODY: SIDEBAR + MAIN WORKSPACE */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {!sidebarCollapsed && (
           <>
@@ -758,7 +792,6 @@ export function App() {
               }}
             />
 
-            {/* Vertical Resize Handle */}
             <div
               role="separator"
               aria-orientation="vertical"
@@ -776,128 +809,37 @@ export function App() {
             onSelectTab={handleOpenRequest}
             onRequestCloseTab={handleRequestCloseTab}
             onCloseOtherTabs={(keepId) => closeOtherTabs(keepId)}
-            onCloseAllTabs={() => closeAllTabs()}
+            onCloseAllTabs={() => {
+              closeAllTabs();
+              setHistoryItems([]);
+            }}
             onReorderTabs={reorderTabs}
           />
 
-          {/* B. MAIN REQUEST CANVAS */}
           <main
             aria-label="Request workspace"
             className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]"
           >
             {activeDocument ? (
-              <div className="flex flex-1 flex-col gap-3 overflow-auto p-4">
-                <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-                  <div className="flex items-center gap-1.5 truncate">
-                    <span>{activeDocument.project_name}</span>
-                    <span className="text-[var(--text-muted)]">/</span>
-                    <span>{activeDocument.collection_name}</span>
-                    <span className="text-[var(--text-muted)]">/</span>
-                    <input
-                      aria-label="Request name"
-                      value={activeDocument.request.name}
-                      onChange={(e) =>
-                        scheduleDraftSave({
-                          ...activeDocument.request,
-                          name: e.target.value,
-                        })
-                      }
-                      className="rounded border border-transparent bg-transparent px-1 py-0.5 font-semibold text-[var(--text-primary)] outline-none hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-canvas)]"
-                    />
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular">
-                    <button
-                      type="button"
-                      disabled={!activeDocument.can_undo}
-                      onClick={handleUndo}
-                      title={`Undo (${shortcuts.undo})`}
-                      className="rounded border border-[var(--border-subtle)] p-1 hover:bg-[var(--bg-subtle)] disabled:opacity-35"
-                    >
-                      <Undo2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!activeDocument.can_redo}
-                      onClick={handleRedo}
-                      title={`Redo (${shortcuts.redo})`}
-                      className="rounded border border-[var(--border-subtle)] p-1 hover:bg-[var(--bg-subtle)] disabled:opacity-35"
-                    >
-                      <Redo2 className="h-3.5 w-3.5" />
-                    </button>
-                    <span className="ml-1 text-[11px] text-[var(--text-muted)]">
-                      rev {activeDocument.request.revision}
-                    </span>
-                    <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] uppercase">
-                      {activeDocument.save_state}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <select
-                    aria-label="HTTP Method"
-                    value={methodToLabel(activeDocument.request.method)}
-                    onChange={(e) =>
-                      scheduleDraftSave({
-                        ...activeDocument.request,
-                        method: labelToMethod(e.target.value),
-                      })
-                    }
-                    className="font-mono-tabular rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-bold outline-none focus:border-[var(--accent)]"
-                  >
-                    {STANDARD_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-
-                  <input
-                    aria-label="Request URL"
-                    value={activeDocument.request.url}
-                    onChange={(e) =>
-                      scheduleDraftSave({
-                        ...activeDocument.request,
-                        url: e.target.value,
-                      })
-                    }
-                    placeholder="https://{{base_url}}/endpoint"
-                    className="font-mono-tabular flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={handleExplicitSave}
-                    className="flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)]"
-                  >
-                    <Save className="h-3.5 w-3.5" /> Save
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSaveAsRequest(activeDocument.request)}
-                    className="flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-                  >
-                    <Copy className="h-3.5 w-3.5" /> Save As
-                  </button>
-                </div>
-
-                <div className="flex-1 rounded border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-6 text-xs text-[var(--text-secondary)]">
-                  <p className="font-medium text-[var(--text-primary)]">
-                    Phase 2 Project Management Ready
-                  </p>
-                  <p className="mt-1">
-                    Project &amp; Collection variables, drag-and-drop ordering,
-                    context menus, Undo/Redo, multi-tab session persistence,
-                    Save As, and lossless SQLite relocation are active. Full
-                    HTTP execution, Params, Headers, Auth (Basic / Bearer / JWT
-                    / OAuth 1.0 / OAuth 2.0 PKCE), CodeMirror 6{" "}
-                    <code>{"{{variable}}"}</code> popovers, and Binary/HEX body
-                    editors land in <strong>Phase 3</strong>.
-                  </p>
-                </div>
-              </div>
+              <RequestEditorPane
+                document={activeDocument}
+                shortcuts={shortcuts}
+                sending={Boolean(activeReqId && sendingByRequest[activeReqId])}
+                executionOutput={
+                  activeReqId ? (responseByRequest[activeReqId] ?? null) : null
+                }
+                executionError={
+                  activeReqId ? (errorByRequest[activeReqId] ?? null) : null
+                }
+                onDraftChange={scheduleDraftSave}
+                onSave={handleExplicitSave}
+                onSaveAs={() => setSaveAsRequest(activeDocument.request)}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onSend={handleSendActiveRequest}
+                onCancelSend={handleCancelActiveRequest}
+                onNotify={setStatusMessage}
+              />
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
                 <h1 className="text-base font-semibold">
@@ -912,7 +854,6 @@ export function App() {
             )}
           </main>
 
-          {/* Horizontal Resize Handle above Response History */}
           {!historyCollapsed && (
             <div
               role="separator"
@@ -931,7 +872,7 @@ export function App() {
             <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 text-xs">
               <span className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
                 <History className="h-3.5 w-3.5" />
-                Response History (Latest 10)
+                Response History ({historyItems.length} loaded)
               </span>
               <button
                 type="button"
@@ -947,10 +888,75 @@ export function App() {
               </button>
             </div>
             {!historyCollapsed && (
-              <div className="flex flex-1 items-center justify-center px-4 text-xs text-[var(--text-muted)]">
-                No responses recorded yet. Executed HTTP responses will appear
-                here (latest 10 loaded by default, older entries lazy-loaded on
-                scroll in Phase 4).
+              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-1.5 text-xs">
+                {historyItems.length === 0 ? (
+                  <div className="flex h-full items-center justify-center text-[var(--text-muted)]">
+                    No responses recorded for this request yet.
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {historyItems.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={async () => {
+                          if (!isTauriRuntime() || !activeReqId) return;
+                          const preview = await api.getResponsePreview(item.id);
+                          setResponseByRequest((r) => ({
+                            ...r,
+                            [activeReqId]: preview,
+                          }));
+                        }}
+                        className="flex w-full items-center justify-between rounded border border-transparent px-2 py-1 text-left hover:border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)]"
+                      >
+                        <div className="flex items-center gap-2 font-mono-tabular">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              item.status_code >= 200 && item.status_code < 300
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : item.status_code >= 400
+                                  ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                  : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                            }`}
+                          >
+                            {item.status_code} {item.status_text}
+                          </span>
+                          <span>{item.timing.total_ms} ms</span>
+                          <span className="text-[var(--text-muted)]">
+                            {formatHistoryBytes(item.body_size)}
+                          </span>
+                          {item.content_type && (
+                            <span className="truncate text-[11px] text-[var(--text-muted)]">
+                              {item.content_type.split(";")[0]}
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                          {new Date(item.received_at).toLocaleTimeString()}
+                        </span>
+                      </button>
+                    ))}
+                    {historyHasMore && activeReqId && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!isTauriRuntime()) return;
+                          const oldest = historyItems[historyItems.length - 1];
+                          const more = await api.listRequestResponses(
+                            activeReqId,
+                            oldest?.id ?? null,
+                            10,
+                          );
+                          setHistoryItems((prev) => [...prev, ...more]);
+                          setHistoryHasMore(more.length === 10);
+                        }}
+                        className="mt-1 w-full rounded border border-[var(--border-subtle)] py-1 text-center text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                      >
+                        Load older responses...
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
