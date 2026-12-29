@@ -104,13 +104,11 @@ impl SecretStore for OsKeyringStore {
         let entry = self.entry_for_key(&secret_ref.key)?;
 
         // Clean up any previous chunk manifest if overwriting
-        if let Ok(prev) = entry.get_password() {
-            if let Some(count_str) = prev.strip_prefix(CHUNK_MANIFEST_PREFIX) {
-                if let Ok(old_count) = count_str.parse::<usize>() {
+        if let Ok(prev) = entry.get_password()
+            && let Some(count_str) = prev.strip_prefix(CHUNK_MANIFEST_PREFIX)
+                && let Ok(old_count) = count_str.parse::<usize>() {
                     self.delete_chunks(&secret_ref.key, old_count);
                 }
-            }
-        }
 
         if raw.chars().count() <= MAX_KEYRING_CHUNK_CHARS && !raw.starts_with(CHUNK_MANIFEST_PREFIX)
         {
@@ -135,13 +133,11 @@ impl SecretStore for OsKeyringStore {
 
     fn delete(&self, secret_ref: &SecretRef) -> Result<(), SecretError> {
         let entry = self.entry_for_key(&secret_ref.key)?;
-        if let Ok(prev) = entry.get_password() {
-            if let Some(count_str) = prev.strip_prefix(CHUNK_MANIFEST_PREFIX) {
-                if let Ok(old_count) = count_str.parse::<usize>() {
+        if let Ok(prev) = entry.get_password()
+            && let Some(count_str) = prev.strip_prefix(CHUNK_MANIFEST_PREFIX)
+                && let Ok(old_count) = count_str.parse::<usize>() {
                     self.delete_chunks(&secret_ref.key, old_count);
                 }
-            }
-        }
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(SecretError::BackendUnavailable(err.to_string())),
@@ -221,7 +217,7 @@ impl SecretRedactor {
             .filter(|s| !s.is_empty())
             .collect();
         // Sort longest-first so shorter substrings cannot partially leak longer secrets.
-        list.sort_by(|a, b| b.len().cmp(&a.len()));
+        list.sort_by_key(|a| std::cmp::Reverse(a.len()));
         list.dedup();
         Self { secrets: list }
     }

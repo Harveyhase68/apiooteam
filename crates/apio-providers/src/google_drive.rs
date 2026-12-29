@@ -151,14 +151,13 @@ impl GoogleDriveProvider {
             .send()
             .await
             .map_err(|e| ProviderError::Network(e.to_string()))?;
-        if resp.status() == StatusCode::UNAUTHORIZED {
-            if let Some(refreshed) = self.tokens.force_refresh().await? {
+        if resp.status() == StatusCode::UNAUTHORIZED
+            && let Some(refreshed) = self.tokens.force_refresh().await? {
                 return build(&self.client, &refreshed)
                     .send()
                     .await
                     .map_err(|e| ProviderError::Network(e.to_string()));
             }
-        }
         Ok(resp)
     }
 
@@ -599,16 +598,14 @@ impl StorageProvider for GoogleDriveProvider {
 
                 // Google Drive duplicate-lock race guard: immediately re-list and yield if an older file exists!
                 let after = self.find_children_by_name(&parent_id, &name, false).await?;
-                if after.len() > 1 {
-                    if let Some(winner) = after.first() {
-                        if winner.id != created.id {
+                if after.len() > 1
+                    && let Some(winner) = after.first()
+                        && winner.id != created.id {
                             let _ = self.delete_by_id(&created.id, None).await;
                             return Err(ProviderError::AlreadyExists {
                                 path: path.to_string(),
                             });
                         }
-                    }
-                }
                 created
             }
             WriteCondition::IfMatch(expected) => {
@@ -655,13 +652,12 @@ impl StorageProvider for GoogleDriveProvider {
         let Some(target) = existing.first() else {
             return Ok(());
         };
-        if let Some(exp) = expected_etag {
-            if target.etag().as_deref() != Some(exp) {
+        if let Some(exp) = expected_etag
+            && target.etag().as_deref() != Some(exp) {
                 return Err(ProviderError::PreconditionFailed {
                     path: path.to_string(),
                 });
             }
-        }
         self.delete_by_id(&target.id, expected_etag).await
     }
 }

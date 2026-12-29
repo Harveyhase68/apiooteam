@@ -38,8 +38,8 @@ impl BootstrapConfig {
         app_data_dir: &Path,
         exe_dir: Option<&Path>,
     ) -> Result<ResolvedDatabaseLocation, StorageError> {
-        if let Some(dir) = exe_dir {
-            if dir.join(PORTABLE_MARKER_FILE).exists() {
+        if let Some(dir) = exe_dir
+            && dir.join(PORTABLE_MARKER_FILE).exists() {
                 let portable_data = dir.join("data");
                 fs::create_dir_all(&portable_data)?;
                 let bootstrap_file = portable_data.join("bootstrap.json");
@@ -57,7 +57,6 @@ impl BootstrapConfig {
                     is_portable: true,
                 });
             }
-        }
 
         fs::create_dir_all(app_config_dir)?;
         fs::create_dir_all(app_data_dir)?;

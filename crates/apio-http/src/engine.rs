@@ -283,8 +283,8 @@ pub async fn execute_request(ctx: ExecutionContext<'_>) -> Result<ExecutionOutpu
                     MultipartValue::Text { value } => {
                         let rendered_val = resolve_str(value);
                         let mut part = reqwest::multipart::Part::text(rendered_val);
-                        if let Some(ct) = &p.content_type {
-                            if !ct.trim().is_empty() {
+                        if let Some(ct) = &p.content_type
+                            && !ct.trim().is_empty() {
                                 part = part.mime_str(ct).map_err(|e| {
                                     HttpEngineError::InvalidHeader(
                                         "Content-Type".to_string(),
@@ -292,7 +292,6 @@ pub async fn execute_request(ctx: ExecutionContext<'_>) -> Result<ExecutionOutpu
                                     )
                                 })?;
                             }
-                        }
                         form = form.part(field_name, part);
                     }
                     MultipartValue::Binary {
@@ -640,8 +639,8 @@ fn build_http_client(
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
 
-    if let Some(ca_path) = &tls.custom_ca_pem_path {
-        if !ca_path.trim().is_empty() {
+    if let Some(ca_path) = &tls.custom_ca_pem_path
+        && !ca_path.trim().is_empty() {
             let pem = std::fs::read(ca_path).map_err(|e| {
                 HttpEngineError::ClientConfig(format!("failed to read custom CA PEM '{ca_path}': {e}"))
             })?;
@@ -650,27 +649,24 @@ fn build_http_client(
             })?;
             builder = builder.add_root_certificate(cert);
         }
-    }
 
-    if let Some(cert_path) = &tls.client_cert_pem_path {
-        if !cert_path.trim().is_empty() {
+    if let Some(cert_path) = &tls.client_cert_pem_path
+        && !cert_path.trim().is_empty() {
             let mut pem_bundle = std::fs::read(cert_path).map_err(|e| {
                 HttpEngineError::ClientConfig(format!(
                     "failed to read client cert PEM '{cert_path}': {e}"
                 ))
             })?;
-            if let Some(key_ref) = &tls.client_key_ref {
-                if let Some(key_pem) = secrets.get(key_ref)? {
+            if let Some(key_ref) = &tls.client_key_ref
+                && let Some(key_pem) = secrets.get(key_ref)? {
                     pem_bundle.push(b'\n');
                     pem_bundle.extend_from_slice(key_pem.expose_secret().as_bytes());
                 }
-            }
             let identity = reqwest::Identity::from_pem(&pem_bundle).map_err(|e| {
                 HttpEngineError::ClientConfig(format!("invalid mTLS identity PEM: {e}"))
             })?;
             builder = builder.identity(identity);
         }
-    }
 
     match proxy.mode {
         ProxyMode::System => {}
@@ -678,21 +674,18 @@ fn build_http_client(
             builder = builder.no_proxy();
         }
         ProxyMode::Custom => {
-            if let Some(url) = &proxy.url {
-                if !url.trim().is_empty() {
+            if let Some(url) = &proxy.url
+                && !url.trim().is_empty() {
                     let mut p = reqwest::Proxy::all(url.trim()).map_err(|e| {
                         HttpEngineError::ClientConfig(format!("invalid proxy URL '{url}': {e}"))
                     })?;
-                    if let Some(auth_ref) = &proxy.auth_ref {
-                        if let Some(cred) = secrets.get(auth_ref)? {
-                            if let Some((u, pw)) = cred.expose_secret().split_once(':') {
+                    if let Some(auth_ref) = &proxy.auth_ref
+                        && let Some(cred) = secrets.get(auth_ref)?
+                            && let Some((u, pw)) = cred.expose_secret().split_once(':') {
                                 p = p.basic_auth(u, pw);
                             }
-                        }
-                    }
                     builder = builder.proxy(p);
                 }
-            }
         }
     }
 

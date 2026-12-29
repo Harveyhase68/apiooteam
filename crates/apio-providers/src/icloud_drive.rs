@@ -207,9 +207,9 @@ pub fn classify_icloud_artifact(filename: &str) -> Option<(ICloudArtifactKind, O
     }
 
     // 3. macOS / iCloud Drive numeric duplicate suffix: `manifest 2.json`, `019b...-0001 3.json`, `sync 2.lock`
-    if let Some((stem, ext)) = filename.rsplit_once('.') {
-        if let Some((base, num_str)) = stem.rsplit_once(' ') {
-            if !base.is_empty()
+    if let Some((stem, ext)) = filename.rsplit_once('.')
+        && let Some((base, num_str)) = stem.rsplit_once(' ')
+            && !base.is_empty()
                 && !num_str.is_empty()
                 && num_str.chars().all(|c| c.is_ascii_digit())
                 && num_str.parse::<u32>().map(|n| n >= 2).unwrap_or(false)
@@ -219,8 +219,6 @@ pub fn classify_icloud_artifact(filename: &str) -> Option<(ICloudArtifactKind, O
                     Some(format!("{base}.{ext}")),
                 ));
             }
-        }
-    }
 
     None
 }

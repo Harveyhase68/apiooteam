@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+            args: ""
+          - platform: linux-x64
+            os: ubuntu-22.04
+            args: ""
+          - platform: macos-arm64
+            os: macos-latest
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-x64
+            os: macos-latest
+            args: "--target x86_64-apple-darwin"
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libdbus-1-dev \
+            libssl-dev \
+            pkg-config
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-arm64' && 'aarch64-apple-darwin' || matrix.platform == 'macos-x64' && 'x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies & test
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          RAW_TAG="${{ inputs.tag || github.ref_name }}"
+          CLEAN_VER="${RAW_TAG#v}"
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Tauri Installers
+        run: pnpm tauri build ${{ matrix.args }}
+
+      - name: Package Windows Portable ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\scripts\package-portable.ps1 -Version "${{ steps.ver.outputs.version }}" -BinaryPath "target\release\apioteam.exe" -OutputDir "dist-portable"
+
+      - name: Package Linux Portable tar.gz
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          chmod +x scripts/package-portable.sh
+          ./scripts/package-portable.sh "${{ steps.ver.outputs.version }}" "target/release/apioteam" "dist-portable"
+
+      - name: Collect release artifacts
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find target -type f \( \
+            -name "*.exe" -o \
+            -name "*.msi" -o \
+            -name "*.deb" -o \
+            -name "*.AppImage" -o \
+            -name "*.dmg" \
+          \) -path "*/bundle/*" -exec cp {} release-assets/ \; || true
+          if [ -d dist-portable ]; then
+            cp dist-portable/*.zip release-assets/ 2>/dev/null || true
+            cp dist-portable/*.tar.gz release-assets/ 2>/dev/null || true
+          fi
+          ls -la release-assets/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: release-assets/*
+
+  publish-release:
+    name: Publish GitHub Release with SHA-256 Checksums
+    needs: build-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: all-artifacts
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: ApiOTeam ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          draft: false
+          files: all-artifacts/*

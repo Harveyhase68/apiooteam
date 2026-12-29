@@ -49,8 +49,8 @@ pub fn extract_variable_occurrences(input: &str) -> Vec<VariableOccurrence> {
             continue;
         }
 
-        if bytes[i] == b'{' && bytes[i + 1] == b'{' {
-            if let Some(rel_end) = input[i + 2..].find("}}") {
+        if bytes[i] == b'{' && bytes[i + 1] == b'{'
+            && let Some(rel_end) = input[i + 2..].find("}}") {
                 let name_raw = &input[i + 2..i + 2 + rel_end];
                 let trimmed = name_raw.trim();
                 if !trimmed.is_empty() && !trimmed.contains('{') && !trimmed.contains('}') {
@@ -64,7 +64,6 @@ pub fn extract_variable_occurrences(input: &str) -> Vec<VariableOccurrence> {
                     continue;
                 }
             }
-        }
         i += 1;
     }
 

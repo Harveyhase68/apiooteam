@@ -29,10 +29,29 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first, offline-capable cross-platform API development and testing application",
+    "longDescription": "ApiOTeam is an open-source, local-first desktop API testing client powered by Tauri 2, Rust, React 19, and SQLite with transparent JSON repository export/import and provider-agnostic synchronization.",
+    "license": "AGPL-3.0",
+    "licenseFile": "../LICENSE",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "both",
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "en-US"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": []
+      }
+    }
   }
 }

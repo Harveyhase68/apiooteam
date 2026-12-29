@@ -684,12 +684,11 @@ async fn google_drive_provider_passes_contract_and_resolves_duplicate_lock_race(
                         }
                         "PATCH" => {
                             if let Some(n) = guard.0.get_mut(file_id) {
-                                if let Some(if_match) = req.headers.get("if-match") {
-                                    if n.version.to_string() != *if_match {
+                                if let Some(if_match) = req.headers.get("if-match")
+                                    && n.version.to_string() != *if_match {
                                         write_http_response(&mut stream, 412, &[], b"{}").await;
                                         return;
                                     }
-                                }
                                 n.data = req.body;
                                 n.version += 1;
                                 let body = serde_json::to_vec(&json!({
@@ -705,14 +704,12 @@ async fn google_drive_provider_passes_contract_and_resolves_duplicate_lock_race(
                             }
                         }
                         "DELETE" => {
-                            if let Some(n) = guard.0.get(file_id) {
-                                if let Some(if_match) = req.headers.get("if-match") {
-                                    if n.version.to_string() != *if_match {
+                            if let Some(n) = guard.0.get(file_id)
+                                && let Some(if_match) = req.headers.get("if-match")
+                                    && n.version.to_string() != *if_match {
                                         write_http_response(&mut stream, 412, &[], b"{}").await;
                                         return;
                                     }
-                                }
-                            }
                             guard.0.remove(file_id);
                             write_http_response(&mut stream, 204, &[], b"").await;
                         }

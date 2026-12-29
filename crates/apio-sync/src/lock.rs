@@ -65,6 +65,7 @@ impl LockManager {
     ///    Never deletes an active lock.
     /// 3. If the lock is expired, invokes `before_takeover` (to re-check remote manifest state),
     ///    then performs conditional takeover via `WriteCondition::IfMatch(existing_etag)`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn acquire<F, Fut>(
         provider: Arc<dyn StorageProvider>,
         project_id: ProjectId,
@@ -268,8 +269,7 @@ impl LockManager {
         // Owner verification before deletion
         if let Ok(Some((remote_bytes, remote_meta))) =
             provider.read_lock_bytes(handle.project_id).await
-        {
-            if let Ok(remote_lock) = serde_json::from_slice::<SyncLockPayload>(&remote_bytes) {
+            && let Ok(remote_lock) = serde_json::from_slice::<SyncLockPayload>(&remote_bytes) {
                 if remote_lock.id != own.id || remote_lock.client_id != own.client_id {
                     tracing::warn!(
                         "Refusing to delete lock for {}: owned by {} (not {})",
@@ -285,7 +285,6 @@ impl LockManager {
                     .await;
                 return Ok(());
             }
-        }
 
         let _ = provider
             .delete_lock(handle.project_id, own_etag.as_deref())

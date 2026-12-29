@@ -120,7 +120,7 @@ where
             }
             let pfx = prefix
                 .as_deref()
-                .map(|p| resolve_vars(p))
+                .map(&mut resolve_vars)
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or_else(|| "Bearer".to_string());
             applied
@@ -295,13 +295,14 @@ where
             let cached = load_oauth2_bundle(secrets, token_cache_ref)?;
             let bundle = match cached {
                 Some(b) if !b.is_expired_soon() => b,
-                Some(b) if b.refresh_token.is_some() => {
+                Some(ref b) if b.refresh_token.is_some() => {
+                    let rt = b.refresh_token.as_deref().unwrap_or_default();
                     let refreshed = refresh_oauth2_token(
                         http_client,
                         &resolved_token_url,
                         &resolved_client_id,
                         resolved_client_secret.as_deref(),
-                        b.refresh_token.as_deref().unwrap(),
+                        rt,
                         scopes,
                     )
                     .await?;
@@ -363,11 +364,10 @@ pub async fn fetch_client_credentials_token(
         ("grant_type", "client_credentials".to_string()),
         ("client_id", client_id.to_string()),
     ];
-    if let Some(secret) = client_secret {
-        if !secret.is_empty() {
+    if let Some(secret) = client_secret
+        && !secret.is_empty() {
             form.push(("client_secret", secret.to_string()));
         }
-    }
     let scope_str = scopes
         .iter()
         .map(|s| s.trim())
@@ -377,11 +377,10 @@ pub async fn fetch_client_credentials_token(
     if !scope_str.is_empty() {
         form.push(("scope", scope_str));
     }
-    if let Some(aud) = audience {
-        if !aud.trim().is_empty() {
+    if let Some(aud) = audience
+        && !aud.trim().is_empty() {
             form.push(("audience", aud.trim().to_string()));
         }
-    }
 
     exchange_token_endpoint(client, token_url, &form).await
 }
@@ -400,11 +399,10 @@ pub async fn refresh_oauth2_token(
         ("refresh_token", refresh_token.to_string()),
         ("client_id", client_id.to_string()),
     ];
-    if let Some(secret) = client_secret {
-        if !secret.is_empty() {
+    if let Some(secret) = client_secret
+        && !secret.is_empty() {
             form.push(("client_secret", secret.to_string()));
         }
-    }
     let scope_str = scopes.join(" ");
     if !scope_str.trim().is_empty() {
         form.push(("scope", scope_str));
@@ -473,11 +471,10 @@ where
                 },
             );
         }
-        if let Some(aud) = audience {
-            if !aud.trim().is_empty() {
+        if let Some(aud) = audience
+            && !aud.trim().is_empty() {
                 qp.append_pair("audience", aud.trim());
             }
-        }
     }
 
     on_authorize_url(url.as_str()).map_err(HttpEngineError::Auth)?;
@@ -553,11 +550,10 @@ where
         ("redirect_uri", redirect_uri),
         ("client_id", client_id.to_string()),
     ];
-    if let Some(secret) = client_secret {
-        if !secret.is_empty() {
+    if let Some(secret) = client_secret
+        && !secret.is_empty() {
             form.push(("client_secret", secret.to_string()));
         }
-    }
     if use_pkce {
         form.push(("code_verifier", code_verifier));
     }

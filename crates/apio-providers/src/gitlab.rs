@@ -397,13 +397,12 @@ impl StorageProvider for GitLabProvider {
         if status == StatusCode::NOT_FOUND {
             return Ok(());
         }
-        if status == StatusCode::BAD_REQUEST || status == StatusCode::CONFLICT {
-            if expected_etag.is_some() {
+        if (status == StatusCode::BAD_REQUEST || status == StatusCode::CONFLICT)
+            && expected_etag.is_some() {
                 return Err(ProviderError::PreconditionFailed {
                     path: path.to_string(),
                 });
             }
-        }
         if !status.is_success() {
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
             return Err(map_gitlab_error(status, &body, &full));

@@ -132,14 +132,13 @@ impl DropboxProvider {
             .send()
             .await
             .map_err(|e| ProviderError::Network(e.to_string()))?;
-        if resp.status() == StatusCode::UNAUTHORIZED {
-            if let Some(refreshed) = self.tokens.force_refresh().await? {
+        if resp.status() == StatusCode::UNAUTHORIZED
+            && let Some(refreshed) = self.tokens.force_refresh().await? {
                 return build(&self.client, &refreshed)
                     .send()
                     .await
                     .map_err(|e| ProviderError::Network(e.to_string()));
             }
-        }
         Ok(resp)
     }
 }

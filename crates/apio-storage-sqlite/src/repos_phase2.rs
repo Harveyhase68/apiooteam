@@ -909,8 +909,10 @@ mod tests {
         assert!(db.list_uncommitted_drafts().unwrap().is_empty());
 
         // Shortcuts round-trip
-        let mut sc = KeyboardShortcuts::default();
-        sc.send_request = "Ctrl+Shift+Enter".to_string();
+        let sc = KeyboardShortcuts {
+            send_request: "Ctrl+Shift+Enter".to_string(),
+            ..Default::default()
+        };
         db.save_shortcuts(&sc).unwrap();
         assert_eq!(db.get_shortcuts().unwrap().send_request, "Ctrl+Shift+Enter");
     }

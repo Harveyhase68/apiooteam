@@ -53,11 +53,10 @@ impl SqliteDatabase {
     /// and executes all pending versioned migrations inside transactions.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
             }
-        }
 
         let mut conn = Connection::open(&path)?;
         configure_connection(&conn)?;
@@ -113,11 +112,10 @@ impl SqliteDatabase {
                 dest.display()
             )));
         }
-        if let Some(parent) = dest.parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
             }
-        }
 
         let mut guard = self.inner.lock().map_err(|_| StorageError::LockPoisoned)?;
         let old_path = guard.path.clone();

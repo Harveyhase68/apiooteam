@@ -98,6 +98,7 @@ struct LoadedProjectBundle {
     tombstones: Vec<TombstoneFile>,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum LoadedSource {
     Repository(Vec<LoadedProjectBundle>),
     Project(LoadedProjectBundle),

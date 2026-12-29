@@ -964,11 +964,10 @@ fn compute_save_state(
             EntitySaveState::Draft
         };
     }
-    if let Some(base_hash) = baselines.get(&key) {
-        if base_hash != content_hash {
+    if let Some(base_hash) = baselines.get(&key)
+        && base_hash != content_hash {
             return EntitySaveState::PendingSync;
         }
-    }
     EntitySaveState::Clean
 }
 

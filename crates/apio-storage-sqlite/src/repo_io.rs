@@ -132,11 +132,10 @@ impl SqliteDatabase {
             let mut out = Vec::new();
             for row in rows {
                 let (resp_id_str, req_id_str) = row?;
-                if let Some(ref set) = allowed {
-                    if !set.contains(&req_id_str) {
+                if let Some(ref set) = allowed
+                    && !set.contains(&req_id_str) {
                         continue;
                     }
-                }
                 out.push(resp_id_str.parse()?);
             }
             Ok(out)

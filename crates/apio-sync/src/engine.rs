@@ -289,8 +289,8 @@ impl SyncEngine {
             .and_then(|(_, etag)| etag.clone());
 
         // Step 2: Check stale-client tombstone horizon guard
-        if let Some((ref remote_manifest, _)) = remote_manifest_opt {
-            if binding.last_synced_revision > 0
+        if let Some((ref remote_manifest, _)) = remote_manifest_opt
+            && binding.last_synced_revision > 0
                 && binding.last_synced_revision < remote_manifest.tombstone_horizon_revision
                 && !options.allow_stale_reconciliation
             {
@@ -299,7 +299,6 @@ impl SyncEngine {
                     horizon_revision: remote_manifest.tombstone_horizon_revision,
                 });
             }
-        }
 
         // Step 3: Load local committed entities, tombstones, baselines, and open conflicts
         let local_project = db.get_project(project_id)?;
@@ -439,7 +438,7 @@ impl SyncEngine {
                         let (rb, rmeta) = provider
                             .read_bytes(&p_path)
                             .await?
-                            .ok_or_else(|| ProviderError::NotFound { path: p_path })?;
+                            .ok_or(ProviderError::NotFound { path: p_path })?;
                         let mut remote_file: ProjectFile = serde_json::from_slice(&rb)?;
                         let remote_hash = portable_project_hash(&remote_file)?;
                         remote_file.content_hash = remote_hash.clone();
@@ -534,7 +533,7 @@ impl SyncEngine {
                     let (rb, rmeta) = provider
                         .read_bytes(&p_path)
                         .await?
-                        .ok_or_else(|| ProviderError::NotFound { path: p_path })?;
+                        .ok_or(ProviderError::NotFound { path: p_path })?;
                     let remote_file: ProjectFile = serde_json::from_slice(&rb)?;
                     let remote_hash = portable_project_hash(&remote_file)?;
                     if local_proj_hash == remote_hash {
@@ -593,7 +592,7 @@ impl SyncEngine {
         for id in next_manifest_cols.keys() {
             all_col_ids.insert(id.clone(), ());
         }
-        for ((k, id), _) in &baselines {
+        for (k, id) in baselines.keys() {
             if *k == EntityKind::Collection {
                 all_col_ids.insert(id.clone(), ());
             }
@@ -920,7 +919,7 @@ impl SyncEngine {
         for id in next_manifest_reqs.keys() {
             all_req_ids.insert(id.clone(), ());
         }
-        for ((k, id), _) in &baselines {
+        for (k, id) in baselines.keys() {
             if *k == EntityKind::Request {
                 all_req_ids.insert(id.clone(), ());
             }
@@ -2149,8 +2148,8 @@ async fn fetch_remote_tombstone(
     fallback_client: ClientId,
 ) -> Result<Tombstone, SyncError> {
     let tpath = join_remote(proj_prefix, &format!("tombstones/{entity_id_str}.json"));
-    if let Some((tb, _)) = provider.read_bytes(&tpath).await? {
-        if let Ok(tf) = serde_json::from_slice::<TombstoneFile>(&tb) {
+    if let Some((tb, _)) = provider.read_bytes(&tpath).await?
+        && let Ok(tf) = serde_json::from_slice::<TombstoneFile>(&tb) {
             return Ok(Tombstone {
                 entity_id: tf.entity_id,
                 entity_type: tf.entity_type,
@@ -2160,7 +2159,6 @@ async fn fetch_remote_tombstone(
                 deleted_revision: tf.deleted_revision,
             });
         }
-    }
     Ok(Tombstone {
         entity_id: entity_id_str.parse().unwrap_or_else(|_| Uuid::now_v7()),
         entity_type: manifest_entry.entity_type,

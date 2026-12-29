@@ -151,11 +151,10 @@ impl CloudTokenSource {
             ("refresh_token", refresh_token),
             ("client_id", client_id),
         ];
-        if let Some(ref cs) = bundle.client_secret {
-            if !cs.is_empty() {
+        if let Some(ref cs) = bundle.client_secret
+            && !cs.is_empty() {
                 form.push(("client_secret", cs.clone()));
             }
-        }
 
         let resp = self
             .client
@@ -194,12 +193,11 @@ impl CloudTokenSource {
         }
 
         // Persist updated bundle back into OS Keyring transparently
-        if let (Some(secrets), Some(key)) = (&self.secrets, &self.secret_key) {
-            if let Ok(serialized) = serde_json::to_string(bundle) {
+        if let (Some(secrets), Some(key)) = (&self.secrets, &self.secret_key)
+            && let Ok(serialized) = serde_json::to_string(bundle) {
                 let sref = SecretRef::new(SecretScope::StorageProvider, key.clone());
                 let _ = secrets.set(&sref, SecretString::new(serialized.into_boxed_str()));
             }
-        }
         Ok(())
     }
 }
@@ -292,11 +290,10 @@ pub async fn run_oauth2_pkce_flow(
         ("client_id", profile.client_id.trim().to_string()),
         ("code_verifier", code_verifier),
     ];
-    if let Some(ref cs) = profile.client_secret {
-        if !cs.trim().is_empty() {
+    if let Some(ref cs) = profile.client_secret
+        && !cs.trim().is_empty() {
             form.push(("client_secret", cs.trim().to_string()));
         }
-    }
 
     let resp = client
         .post(&profile.token_url)
