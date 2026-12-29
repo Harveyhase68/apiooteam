@@ -1,74 +1,70 @@
-# Technical Decisions Requiring Confirmation (Proposed ADRs)
+# Architectural Decision Records (Confirmed)
 
-Before Phase 1 implementation begins, please review and confirm (or adjust) the following architectural decisions. Each item addresses a concrete tension or open choice in the Master Specification.
-
----
-
-### ADR-001: Project Lock File Naming (`{project_uuid}` vs. `{project_name}.lock`)
-- **Context:** Section 7 specifies `{project_name}.lock`, while Section 3 requires UUIDv7 permanent identity unaffected by renames. Using a mutable display name in a lock filename causes invalid-character failures across OSes/cloud providers, collisions on duplicate names, and split-brain locks when a project is renamed by one client.
-- **Proposed Decision:** Store the lock file at `projects/<project-uuid>/sync.lock` (keyed by immutable UUIDv7) and include `"project_name"` inside the JSON payload for human readability.
-- **Alternative:** Use `locks/<sanitized-slug>-<short-uuid>.lock` or strictly `{project_name}.lock` (with rename restrictions during sync).
+All core architectural decisions below have been confirmed and govern implementation across Phases 1–8.
 
 ---
 
-### ADR-002: Per-Project Manifest + Root Repository Manifest
-- **Context:** Section 6 defines a root `repository.json` with `global_revision`, while Section 7 defines a **project-level** lock. Without per-project manifests, two clients syncing different projects simultaneously race on the single root `repository.json`.
-- **Proposed Decision:** Keep root `repository.json` (with `repository_id`, `format_version`, `global_revision`, project index, and client table) **and** add `projects/<project-uuid>/manifest.json` (`project_revision`, object hash index, `tombstone_horizon_revision`) protected by the project lock. Root `repository.json` updates via optimistic CAS/ETag retry.
-- **Alternative:** Single repository-wide lock protecting the whole repository (simpler, but blocks concurrent sync of unrelated projects).
+### ADR-001: Project Lock File Naming (`projects/<project-uuid>/sync.lock`) — **Accepted**
+- **Decision:** Store the project lock file at `projects/<project-uuid>/sync.lock` keyed by immutable UUIDv7, including `"project_name"` inside the JSON payload for human readability.
+- **Rationale:** Project display names may be duplicated across projects, contain OS-illegal characters, or change on rename. Keying by UUIDv7 eliminates split-brain locks.
 
 ---
 
-### ADR-003: Two-Layer Local Persistence (Auto-Saved Drafts vs. `CTRL+S` Committed State)
-- **Context:** Section 4 requires automatic SQLite persistence + `CTRL+S` checkpoint/sync, while Section 11 requires distinguishing local auto-persisted changes from the last committed request definition and prompting on close if uncommitted.
-- **Proposed Decision:**
-  1. Keystrokes auto-save (debounced ~250ms) into SQLite `entity_drafts` (100% crash-safe).
-  2. Clicking **Send** executes the active draft without forcing a commit.
-  3. **`CTRL+S`** commits the draft to the canonical table (`revision += 1`), runs `PRAGMA wal_checkpoint(PASSIVE)`, and marks the item `Pending Sync` (or triggers sync if auto-sync-on-save is enabled).
-  4. Closing a modified tab/app offers: **Save & Commit**, **Keep Drafts for Next Launch**, **Discard Drafts**, or **Cancel**.
+### ADR-002: Per-Project Manifest + Root Repository Manifest — **Accepted**
+- **Decision:** Each project maintains its own `projects/<project-uuid>/manifest.json` (`project_revision`, object hash index, `tombstone_horizon_revision`, client acks) protected by its project lock. Root `repository.json` acts as the repository index (`repository_id`, `format_version`, `global_revision`, project index) updated via optimistic CAS/ETag retry.
+- **Rationale:** Syncing one project never locks the entire repository.
 
 ---
 
-### ADR-004: Chunked BLOB Storage Inside SQLite for Large Binary Payloads
-- **Context:** Section 4 mandates storing binary bodies as SQLite BLOBs (no external local files), while Section 8 forbids arbitrary default size limits and requires streaming without loading huge payloads into memory. Single SQLite BLOBs cap at ~1–2 GB and cannot stream unknown-length chunked HTTP responses.
-- **Proposed Decision:** Store binary bodies in `blobs` + `blob_chunks` (1 MiB chunks, optional Zstd compression for compressible MIME types, BLAKE3 content-addressed) 100% inside SQLite, streamed to the UI via Tauri's `apio-blob://` custom protocol.
+### ADR-003: Local SQLite Persistence, Explicit Save (`CTRL+S` / Save As) & Explicit User-Triggered Sync — **Accepted (Refined)**
+- **Decision:**
+  1. All local edits are crash-safely backed up into SQLite `entity_drafts`.
+  2. Committing changes into canonical SQLite tables (`revision += 1` + `PRAGMA wal_checkpoint(PASSIVE)`) happens explicitly via **`CTRL+S`**, **Menu -> Save**, or **Menu -> Save As...** (which saves a copy under a new name/collection with a new UUIDv7).
+  3. Clicking **Send** executes the currently edited request directly without forcing a commit or synchronization.
+  4. **Synchronization is ALWAYS explicitly triggered by the user** — `CTRL+S` never automatically starts network/cloud synchronization.
+  5. **No remote tombstones ("Leichen") for unsynced scratch items:** If a user creates a quick test request, tests it, and deletes it before ever syncing it to a remote repository (no entry in `sync_entity_baselines`), deleting it removes it cleanly locally without generating a remote tombstone. Only entities that were previously synchronized generate a synced tombstone upon deletion.
+  6. Closing a modified tab or app with uncommitted drafts prompts the user (Save & Commit / Keep Draft for Next Launch / Discard / Cancel) so work is never silently discarded.
 
 ---
 
-### ADR-005: GitHub & GitLab Locking Strategy
-- **Context:** Creating/deleting a `.lock` file as normal commits on `main` pollutes Git commit history with empty lock/unlock commits.
-- **Proposed Decision:** Use an isolated Git ref (`refs/apiooteam/locks/<project-uuid>`) via Git's atomic ref Compare-And-Swap API for locking, and commit synced project JSON/assets as a single clean atomic Git Tree commit on the target branch. (Falls back cleanly to a `.lock` file on a dedicated lock branch if custom refs are restricted by a Git host policy.)
-- **Alternative:** Commit/delete the `.lock` file directly on the data branch.
+### ADR-004: Chunked BLOB Storage Inside SQLite for Large Binary Payloads — **Accepted**
+- **Decision:** Store binary request and response bodies in `blobs` + `blob_chunks` (1 MiB uncompressed chunks, optional Zstd compression for compressible MIME types, BLAKE3 content-addressed) 100% inside SQLite. Stream slices to the WebView via Tauri's `apio-blob://` custom protocol.
+- **Rationale:** Supports arbitrarily large chunked HTTP responses with O(1 MiB) RAM and zero external sidecar files.
 
 ---
 
-### ADR-006: Cloud Provider OAuth Client IDs (Google Drive, OneDrive, Dropbox)
-- **Context:** ApiOTeam is an open-source AGPL-3.0 local-first desktop app with no central backend server.
-- **Proposed Decision:** Implement OAuth 2.0 Authorization Code + PKCE (loopback redirect) with **Bring-Your-Own OAuth Client ID** fields in provider settings (plus PAT support for GitHub/GitLab). Official verified public PKCE Client IDs can be added later once registered by the project maintainer without changing any sync code.
+### ADR-005: GitHub & GitLab Locking Strategy — **Accepted**
+- **Decision:** Use isolated Git refs (`refs/apiooteam/locks/<project-uuid>`) via Git's atomic ref Compare-And-Swap API for locking, and commit synced project JSON/assets as a single clean atomic Git Tree commit on the target branch (falling back to a lock branch only if custom refs are restricted by host policy).
 
 ---
 
-### ADR-007: Secrets in Variables & Linux Keyring Fallback
-- **Context:** Section 13 prohibits storing credentials in plaintext and exposing secrets in normal JSON exports.
-- **Proposed Decision:**
-  1. Add `is_secret: bool` to Project & Collection variables; store secret variable values and all Auth credentials in the OS Credential Store (`keyring`).
-  2. Never export secret values by default (emit `"is_secret": true, "value": null, "secret_placeholder": true`).
-  3. On headless/minimal Linux desktops without a D-Bus Secret Service daemon, never fall back to plaintext — prompt the user to unlock a passphrase-encrypted local keystore (Argon2id + XChaCha20-Poly1305) or use session-only memory storage.
+### ADR-006: Cloud Provider OAuth Client IDs (Google Drive, OneDrive, Dropbox) — **Accepted**
+- **Decision:** Implement OAuth 2.0 Authorization Code + PKCE (loopback `127.0.0.1` redirect) with user-configurable OAuth Client IDs (BYO OAuth App), plus Personal Access Token (PAT) support for GitHub and GitLab.
 
 ---
 
-### ADR-008: Naming, Bundle Identifier & Target Packaging Priority
-- **Context:** The GitHub repo is `Harveyhase68/apiooteam` (double `o`), while the spec names the application **ApiOTeam** (single `O`). Phase 8 specifically highlights Windows Installer + Portable Build alongside cross-platform support.
-- **Proposed Decision:**
+### ADR-007: Secrets in Variables & Linux Keyring Fallback — **Accepted**
+- **Decision:**
+  1. Project & Collection variables support `is_secret: bool`; secret values and Auth credentials live exclusively in the OS Credential Store (`keyring`).
+  2. Default JSON exports never contain secret values (`"is_secret": true, "value": null, "secret_placeholder": true`).
+  3. On headless Linux without a D-Bus Secret Service daemon, never fall back to plaintext — offer a passphrase-encrypted local keystore (Argon2id + XChaCha20-Poly1305) or session-only in-memory storage.
+
+---
+
+### ADR-008: Naming, Bundle Identifier, Repository & Packaging — **Accepted**
+- **Decision:**
   - Product / Window Name: **ApiOTeam**
-  - Binary Name: `apioteam` (Windows: `ApiOTeam.exe`)
-  - Tauri Bundle Identifier: `dev.apioteam.app` (or `io.github.harveyhase68.apioteam` — please confirm)
+  - Executable Name: `ApiOTeam.exe` (Windows) / `apioteam` (Linux/macOS)
+  - Tauri Bundle Identifier: `dev.apioteam.app`
   - Rust Crate Prefix: `apio-*`
-  - Release Targets: Windows (NSIS Installer + Portable ZIP with portable data mode when `apioteam.portable` marker file sits next to the executable), Linux (AppImage + `.deb`), macOS (`.dmg`).
+  - **GitHub Repository:** Strictly `https://github.com/Harveyhase68/apiooteam` (double `o` — never touch any separate `apioteam` repository).
+  - Release Packaging: Windows NSIS Installer + Portable ZIP (`apioteam.portable` marker file activates portable local data mode), plus Linux (AppImage/`.deb`) and macOS (`.dmg`).
 
 ---
 
-### ADR-009: Frontend Editor & State Libraries
-- **Proposed Decision:**
-  - Code / JSON / XML / YAML / Body Editor: **CodeMirror 6** (lightweight, fast startup, ideal for custom `{{variable}}` inline hover/click widgets compared to heavy Monaco).
-  - Thin UI State Store: **Zustand** (minimal footprint, fine-grained subscriptions).
-  - IPC Type Safety: **`ts-rs`** (or `tauri-specta`) to generate TypeScript types directly from Rust structs.
+### ADR-009: Frontend Editor, State Store, IPC Types & Variable Syntax — **Accepted**
+- **Decision:**
+  - Code / JSON / XML / YAML / Body Editor: **CodeMirror 6**
+  - Variable Syntax: Keep **`{{variable_name}}`** across URL, query params, headers, auth, and request bodies (CodeMirror 6 custom `MatchDecorator` renders inline hover tooltips and click-to-edit popovers without colliding with JSON/XML syntax highlighting).
+  - Thin UI State Store: **Zustand**
+  - Rust-to-TypeScript IPC Types: **`ts-rs`**

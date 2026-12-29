@@ -1,0 +1,28 @@
+[package]
+name = "apioteam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ApiOTeam — Local-first cross-platform API development and testing application"
+
+[lib]
+name = "apioteam_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "apioteam"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+apio-domain.workspace = true
+apio-secrets.workspace = true
+apio-storage-sqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

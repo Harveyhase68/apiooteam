@@ -108,7 +108,7 @@ Careful analysis of the specification reveals **10 concrete architectural tensio
 - **Architectural resolution:** Introduce an explicit **Draft Layer (`entity_drafts`)** inside SQLite alongside the canonical committed tables:
   - Every edit auto-saves (debounced ~250ms, plus immediate save on blur/tab-switch) into `entity_drafts` in SQLite. Crash recovery is 100% automatic.
   - Canonical tables (`projects`, `collections`, `requests`) hold the **last committed definition** with `revision` and `content_hash`.
-  - `CTRL+S` atomically commits the draft into the canonical table, increments `revision`, clears the draft, marks the item `pending_sync`, and executes a SQLite `PRAGMA wal_checkpoint(PASSIVE)` (plus optional sync trigger if configured).
+  - `CTRL+S` (and Menu -> Save / Save As...) atomically commits the draft into the canonical table, increments `revision`, clears the draft, marks the item `pending_sync` (if synced), and executes a SQLite `PRAGMA wal_checkpoint(PASSIVE)` — synchronization itself is **never** triggered automatically and is always initiated explicitly by the user.
   - Sending a request executes the **active draft** if present (without forcing a commit), matching developer expectations.
   - Closing an item/app with uncommitted drafts prompts: **Save & Commit**, **Keep Draft (Restore Next Time)**, **Discard Draft**, or **Cancel**.
 

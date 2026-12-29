@@ -1,0 +1,12 @@
+[package]
+name = "apio-secrets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+apio-domain.workspace = true
+keyring.workspace = true
+secrecy.workspace = true
+thiserror.workspace = true

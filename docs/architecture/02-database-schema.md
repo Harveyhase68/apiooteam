@@ -151,7 +151,7 @@ CREATE TABLE edit_history (
   2. Increments `revision` by 1 and recomputes `content_hash`.
   3. Deletes the `entity_drafts` row.
   4. Runs `PRAGMA wal_checkpoint(PASSIVE)`.
-  5. Emits a `entity:committed` event (and triggers sync if auto-sync-on-save is enabled for that project).
+  5. Emits an `entity:committed` event. Remote synchronization is never auto-triggered by `CTRL+S` and is always initiated explicitly by the user.
 
 ---
 

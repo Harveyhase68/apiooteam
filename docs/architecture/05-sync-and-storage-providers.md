@@ -233,8 +233,10 @@ Any configured `StorageProvider` can be set to `mode = "backup_only"`:
 
 ## 5. Tombstone Retention Policy
 
-- Deleting an entity removes its active payload file on remote, writes `tombstones/<entity-uuid>.json`, and adds an entry to `manifest.json`.
+- **Never-synced local entities:** If a project, collection, request, or response was never synchronized to a remote repository (no entry in `sync_entity_baselines`), deleting it removes it cleanly from local SQLite **without** creating a remote tombstone — preventing scratch test requests from leaving "ghost" tombstones in repositories.
+- **Previously synced entities:** Deleting a synced entity removes its active payload file on remote, writes `tombstones/<entity-uuid>.json`, and adds an entry to `manifest.json`.
 - **Never reuse a deleted UUIDv7.**
+- **Explicit user-triggered sync:** Synchronization is always initiated explicitly by the user (`CTRL+S` persists and checkpoints locally in SQLite without automatically triggering remote sync).
 - **Pruning rules (Conservative by default):**
   1. Automatic pruning runs only when a tombstone is older than `retention_days` (default: **90 days**) **AND** `tombstone.deleted_revision <= min(registered_active_clients.last_synced_revision)` (ignoring clients explicitly marked retired by the user).
   2. Pruning advances `tombstone_horizon_revision` in `manifest.json`.
