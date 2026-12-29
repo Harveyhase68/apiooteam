@@ -124,6 +124,7 @@ dependencies = [
  "apio-domain",
  "apio-secrets",
  "apio-storage-sqlite",
+ "secrecy",
  "serde",
  "serde_json",
  "tauri",

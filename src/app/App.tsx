@@ -1,71 +1,72 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  ChevronDown,
-  ChevronRight,
-  Database,
-  Folder,
-  FolderOpen,
+  Copy,
   History,
-  Moon,
   PanelBottomClose,
   PanelBottomOpen,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Plus,
-  RefreshCw,
+  Redo2,
   Save,
-  Settings,
-  Sun,
-  X,
+  Undo2,
 } from "lucide-react";
+import { matchesShortcut } from "./shortcuts";
 import { api, isTauriRuntime } from "../ipc/commands";
-import type { EntitySaveState, ThemePreference } from "../ipc/types";
+import type {
+  HttpMethodDto,
+  KeyboardShortcuts,
+  RequestEntity,
+  ThemePreference,
+  UncommittedDraftSummary,
+} from "../ipc/types";
 import { useUiStore } from "../stores/useUiStore";
+import { TopToolbar } from "../features/toolbar/TopToolbar";
+import { ProjectTree } from "../features/sidebar/ProjectTree";
+import { RequestTabBar } from "../features/tabs/RequestTabBar";
+import {
+  ConfirmDeleteModal,
+  SaveAsModal,
+  UnsavedChangesModal,
+} from "../features/dialogs/Dialogs";
+import { EntitySettingsModal } from "../features/entity-settings/EntitySettingsModal";
+import { AppSettingsModal } from "../features/settings/AppSettingsModal";
 
-const METHOD_COLORS: Record<string, string> = {
-  GET: "text-teal-600 dark:text-teal-400",
-  POST: "text-indigo-600 dark:text-indigo-400",
-  PUT: "text-amber-600 dark:text-amber-400",
-  PATCH: "text-violet-600 dark:text-violet-400",
-  DELETE: "text-rose-600 dark:text-rose-400",
-};
+const STANDARD_METHODS = [
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+  "TRACE",
+  "CONNECT",
+] as const;
 
-function methodColor(method: string): string {
-  return METHOD_COLORS[method.toUpperCase()] ?? "text-[var(--text-secondary)]";
+function methodToLabel(method: HttpMethodDto): string {
+  return method.kind === "custom"
+    ? method.value ?? "CUSTOM"
+    : method.kind.toUpperCase();
 }
 
-function SaveStateDot({ state }: { state: EntitySaveState }) {
-  if (state === "clean") return null;
-  if (state === "draft") {
-    return (
-      <span
-        title="Uncommitted local draft (press Ctrl+S to save)"
-        className="inline-block h-2 w-2 rounded-full bg-amber-500"
-      />
-    );
+function labelToMethod(label: string): HttpMethodDto {
+  const upper = label.trim().toUpperCase();
+  const lower = upper.toLowerCase();
+  if (
+    [
+      "get",
+      "post",
+      "put",
+      "patch",
+      "delete",
+      "head",
+      "options",
+      "trace",
+      "connect",
+    ].includes(lower)
+  ) {
+    return { kind: lower as HttpMethodDto["kind"] };
   }
-  if (state === "new") {
-    return (
-      <span
-        title="New uncommitted item"
-        className="inline-block h-2 w-2 rounded-full bg-teal-500"
-      />
-    );
-  }
-  if (state === "pending_sync") {
-    return (
-      <span
-        title="Saved locally, pending manual sync"
-        className="inline-block h-2 w-2 rounded-full bg-indigo-500"
-      />
-    );
-  }
-  return (
-    <span
-      title="Unresolved synchronization conflict"
-      className="inline-block h-2 w-2 rounded-full bg-rose-500"
-    />
-  );
+  return { kind: "custom", value: upper || "GET" };
 }
 
 export function App() {
@@ -73,8 +74,11 @@ export function App() {
     appInfo,
     tree,
     theme,
+    shortcuts,
     sidebarCollapsed,
+    sidebarWidth,
     historyCollapsed,
+    historyHeight,
     expandedProjects,
     expandedCollections,
     selectedProjectId,
@@ -86,8 +90,11 @@ export function App() {
     setAppInfo,
     setTree,
     setTheme,
+    setShortcuts,
     toggleSidebar,
+    setSidebarWidth,
     toggleHistory,
+    setHistoryHeight,
     toggleProjectExpanded,
     toggleCollectionExpanded,
     selectProject,
@@ -95,93 +102,381 @@ export function App() {
     openRequestTab,
     setActiveDocument,
     closeTab,
+    closeOtherTabs,
+    closeAllTabs,
+    reorderTabs,
+    cycleTab,
+    applySessionLayout,
+    exportSessionPayload,
     setStatusMessage,
   } = useUiStore();
 
   const [creatingKind, setCreatingKind] = useState<
     "project" | "collection" | "request" | null
   >(null);
+  const [creatingTargetId, setCreatingTargetId] = useState<string | null>(null);
   const [newItemName, setNewItemName] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [entitySettings, setEntitySettings] = useState<{
+    kind: "project" | "collection";
+    id: string;
+  } | null>(null);
+  const [saveAsRequest, setSaveAsRequest] = useState<RequestEntity | null>(
+    null,
+  );
+  const [deleteTarget, setDeleteTarget] = useState<{
+    kind: "project" | "collection" | "request";
+    id: string;
+    name: string;
+  } | null>(null);
+  const [unsavedPrompt, setUnsavedPrompt] = useState<{
+    title: string;
+    drafts: UncommittedDraftSummary[];
+    action: "close_tab" | "close_window";
+    tabRequestId?: string;
+  } | null>(null);
 
-  // Apply light/dark/system theme class on document root
+  const draftTimerRef = useRef<number | null>(null);
+  const allowWindowCloseRef = useRef(false);
+  const sessionHydratedRef = useRef(false);
+
+  const refreshTree = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setTree(await api.getTreeOverview());
+  }, [setTree]);
+
+  const handleOpenRequest = useCallback(
+    async (requestId: string) => {
+      if (!isTauriRuntime()) return;
+      try {
+        const doc = await api.getRequestDocument(requestId);
+        openRequestTab(doc);
+      } catch (err) {
+        setStatusMessage(`Failed to open request: ${String(err)}`);
+      }
+    },
+    [openRequestTab, setStatusMessage],
+  );
+
+  // Theme application
   useEffect(() => {
     const root = document.documentElement;
-    const apply = (pref: ThemePreference) => {
-      const dark =
-        pref === "dark" ||
-        (pref === "system" &&
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches);
-      root.classList.toggle("dark", dark);
-    };
-    apply(theme);
+    const dark =
+      theme === "dark" ||
+      (theme === "system" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-color-scheme: dark)").matches);
+    root.classList.toggle("dark", dark);
   }, [theme]);
 
-  // Initial load from Rust/SQLite backend when running inside Tauri
+  // Initial backend hydration: app info, shortcuts, tree, and persisted UI session (open tabs + layout)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
-    Promise.all([api.getAppInfo(), api.getTreeOverview()])
-      .then(([info, overview]) => {
+    (async () => {
+      try {
+        const [info, overview, savedShortcuts, session] = await Promise.all([
+          api.getAppInfo(),
+          api.getTreeOverview(),
+          api.getKeyboardShortcuts(),
+          api.getUiSession(),
+        ]);
         if (!active) return;
         setAppInfo(info);
+        setShortcuts(savedShortcuts);
         setTree(overview);
-      })
-      .catch((err) => {
+
+        if (session) {
+          applySessionLayout(session);
+          for (const tabId of session.openTabIds ?? []) {
+            try {
+              const doc = await api.getRequestDocument(tabId);
+              if (active) openRequestTab(doc);
+            } catch {
+              // Skip deleted tabs gracefully
+            }
+          }
+          if (session.activeRequestId) {
+            try {
+              const doc = await api.getRequestDocument(session.activeRequestId);
+              if (active) openRequestTab(doc);
+            } catch {
+              // Ignore if active tab no longer exists
+            }
+          }
+        }
+        sessionHydratedRef.current = true;
+      } catch (err) {
         if (active) setStatusMessage(`Backend load error: ${String(err)}`);
-      });
+      }
+    })();
     return () => {
       active = false;
     };
-  }, [setAppInfo, setStatusMessage, setTree]);
+  }, [
+    applySessionLayout,
+    openRequestTab,
+    setAppInfo,
+    setShortcuts,
+    setStatusMessage,
+    setTree,
+  ]);
 
-  // Global CTRL+S explicit save handler (never auto-syncs remote repos)
+  // Persist open tabs & panel sizes to SQLite ui_session_state
+  useEffect(() => {
+    if (!isTauriRuntime() || !sessionHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      api.saveUiSession(exportSessionPayload()).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [
+    openTabs,
+    selectedRequestId,
+    sidebarWidth,
+    historyHeight,
+    sidebarCollapsed,
+    historyCollapsed,
+    exportSessionPayload,
+  ]);
+
+  // Intercept desktop window close when uncommitted drafts exist (never silently discard!)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    getCurrentWindow()
+      .onCloseRequested(async (event) => {
+        if (allowWindowCloseRef.current) return;
+        try {
+          const drafts = await api.listUncommittedDrafts();
+          if (drafts.length > 0) {
+            event.preventDefault();
+            setUnsavedPrompt({
+              title: "Uncommitted Changes Before Closing ApiOTeam",
+              drafts,
+              action: "close_window",
+            });
+          }
+        } catch {
+          // Allow close if backend check unavailable
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // Explicit Save (CTRL+S) — commits active request to SQLite only; never auto-syncs
+  const handleExplicitSave = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    if (draftTimerRef.current) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    if (activeDocument) {
+      try {
+        const committed = await api.commitRequest(activeDocument.request);
+        const refreshed = await api.getRequestDocument(committed.id);
+        openRequestTab(refreshed);
+        await refreshTree();
+        setStatusMessage(
+          `Saved "${committed.name}" (rev ${committed.revision}) to SQLite.`,
+        );
+      } catch (err) {
+        setStatusMessage(`Save failed: ${String(err)}`);
+      }
+    } else {
+      try {
+        await api.checkpointDatabase();
+        setStatusMessage("SQLite database WAL checkpoint flushed.");
+      } catch (err) {
+        setStatusMessage(`Checkpoint failed: ${String(err)}`);
+      }
+    }
+  }, [activeDocument, openRequestTab, refreshTree, setStatusMessage]);
+
+  const handleUndo = useCallback(async () => {
+    if (!isTauriRuntime() || !activeDocument?.can_undo) return;
+    try {
+      const updated = await api.undoRequestDraft(activeDocument.request.id);
+      setActiveDocument(updated);
+      await refreshTree();
+    } catch (err) {
+      setStatusMessage(`Undo failed: ${String(err)}`);
+    }
+  }, [activeDocument, refreshTree, setActiveDocument, setStatusMessage]);
+
+  const handleRedo = useCallback(async () => {
+    if (!isTauriRuntime() || !activeDocument?.can_redo) return;
+    try {
+      const updated = await api.redoRequestDraft(activeDocument.request.id);
+      setActiveDocument(updated);
+      await refreshTree();
+    } catch (err) {
+      setStatusMessage(`Redo failed: ${String(err)}`);
+    }
+  }, [activeDocument, refreshTree, setActiveDocument, setStatusMessage]);
+
+  const handleRequestCloseTab = useCallback(
+    async (requestId: string) => {
+      const tab = openTabs.find((t) => t.requestId === requestId);
+      if (isTauriRuntime() && tab?.saveState === "draft") {
+        setUnsavedPrompt({
+          title: `Uncommitted Draft in "${tab.title}"`,
+          drafts: [
+            {
+              entity_type: "request",
+              entity_id: tab.requestId,
+              name: tab.title,
+              project_id: selectedProjectId ?? "",
+              project_name: tab.projectName,
+              updated_at: new Date().toISOString(),
+            },
+          ],
+          action: "close_tab",
+          tabRequestId: requestId,
+        });
+        return;
+      }
+      const nextId = closeTab(requestId);
+      if (nextId && isTauriRuntime()) {
+        await handleOpenRequest(nextId);
+      }
+    },
+    [closeTab, handleOpenRequest, openTabs, selectedProjectId],
+  );
+
+  // Configurable global keyboard shortcut engine
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      if (matchesShortcut(e, shortcuts.save_as)) {
         e.preventDefault();
-        if (!isTauriRuntime()) return;
-        if (activeDocument) {
-          api
-            .commitRequest(activeDocument.request)
-            .then(async (committed) => {
-              const refreshed = await api.getRequestDocument(committed.id);
-              openRequestTab(refreshed);
-              setTree(await api.getTreeOverview());
-              setStatusMessage(
-                `Saved "${committed.name}" (rev ${committed.revision}) to SQLite.`,
-              );
-            })
-            .catch((err) => setStatusMessage(`Save failed: ${String(err)}`));
-        } else {
-          api
-            .checkpointDatabase()
-            .then(() => setStatusMessage("SQLite database checkpoint flushed."))
-            .catch((err) => setStatusMessage(`Checkpoint failed: ${String(err)}`));
+        if (activeDocument) setSaveAsRequest(activeDocument.request);
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.save)) {
+        e.preventDefault();
+        handleExplicitSave();
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.new_project)) {
+        e.preventDefault();
+        setCreatingTargetId(null);
+        setCreatingKind("project");
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.new_collection)) {
+        e.preventDefault();
+        if (selectedProjectId) {
+          setCreatingTargetId(selectedProjectId);
+          setCreatingKind("collection");
+        }
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.new_request)) {
+        e.preventDefault();
+        if (selectedCollectionId) {
+          setCreatingTargetId(selectedCollectionId);
+          setCreatingKind("request");
+        }
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.close_tab)) {
+        e.preventDefault();
+        if (selectedRequestId) handleRequestCloseTab(selectedRequestId);
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.next_tab)) {
+        e.preventDefault();
+        const nextId = cycleTab(1);
+        if (nextId) handleOpenRequest(nextId);
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.prev_tab)) {
+        e.preventDefault();
+        const prevId = cycleTab(-1);
+        if (prevId) handleOpenRequest(prevId);
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.toggle_history)) {
+        e.preventDefault();
+        toggleHistory();
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.open_settings)) {
+        e.preventDefault();
+        setSettingsOpen(true);
+        return;
+      }
+      // Only intercept global Undo/Redo when focus is not inside a modal input
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (!settingsOpen && !entitySettings && tag !== "TEXTAREA") {
+        if (matchesShortcut(e, shortcuts.redo)) {
+          if (activeDocument?.can_redo) {
+            e.preventDefault();
+            handleRedo();
+          }
+          return;
+        }
+        if (matchesShortcut(e, shortcuts.undo)) {
+          if (activeDocument?.can_undo) {
+            e.preventDefault();
+            handleUndo();
+          }
+          return;
         }
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeDocument, openRequestTab, setStatusMessage, setTree]);
+  }, [
+    activeDocument,
+    cycleTab,
+    entitySettings,
+    handleExplicitSave,
+    handleOpenRequest,
+    handleRedo,
+    handleRequestCloseTab,
+    handleUndo,
+    selectedCollectionId,
+    selectedProjectId,
+    selectedRequestId,
+    settingsOpen,
+    shortcuts,
+    toggleHistory,
+  ]);
 
-  const handleCycleTheme = async () => {
-    const next: ThemePreference =
-      theme === "light" ? "dark" : theme === "dark" ? "system" : "light";
-    setTheme(next);
-    if (isTauriRuntime()) {
-      await api.setThemePreference(next).catch(() => {});
-    }
-  };
-
-  const handleOpenRequest = async (requestId: string) => {
+  const scheduleDraftSave = (nextRequest: RequestEntity) => {
+    if (!activeDocument) return;
+    setActiveDocument({
+      ...activeDocument,
+      has_draft: true,
+      save_state: "draft",
+      can_undo: true,
+      request: nextRequest,
+    });
     if (!isTauriRuntime()) return;
-    try {
-      const doc = await api.getRequestDocument(requestId);
-      openRequestTab(doc);
-    } catch (err) {
-      setStatusMessage(`Failed to open request: ${String(err)}`);
-    }
+    if (draftTimerRef.current) window.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(async () => {
+      try {
+        const undoState = await api.saveRequestDraft(nextRequest);
+        const current = useUiStore.getState().activeDocument;
+        if (current && current.request.id === nextRequest.id) {
+          setActiveDocument({
+            ...current,
+            can_undo: undoState.can_undo,
+            can_redo: undoState.can_redo,
+          });
+        }
+        await refreshTree();
+      } catch {
+        // Ignore transient draft errors
+      }
+    }, 250);
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -192,152 +487,133 @@ export function App() {
       if (creatingKind === "project") {
         const proj = await api.createProject(trimmed);
         selectProject(proj.id);
-      } else if (creatingKind === "collection" && selectedProjectId) {
-        const col = await api.createCollection(selectedProjectId, trimmed);
-        selectCollection(selectedProjectId, col.id);
-      } else if (creatingKind === "request" && selectedCollectionId) {
-        const req = await api.createRequest(selectedCollectionId, trimmed, "GET", "");
-        const doc = await api.getRequestDocument(req.id);
-        openRequestTab(doc);
+      } else if (creatingKind === "collection") {
+        const pid = creatingTargetId ?? selectedProjectId;
+        if (pid) {
+          const col = await api.createCollection(pid, trimmed);
+          selectCollection(pid, col.id);
+        }
+      } else if (creatingKind === "request") {
+        const cid = creatingTargetId ?? selectedCollectionId;
+        if (cid) {
+          const req = await api.createRequest(cid, trimmed, "GET", "");
+          const doc = await api.getRequestDocument(req.id);
+          openRequestTab(doc);
+        }
       }
-      setTree(await api.getTreeOverview());
+      await refreshTree();
       setNewItemName("");
       setCreatingKind(null);
+      setCreatingTargetId(null);
     } catch (err) {
       setStatusMessage(`Create failed: ${String(err)}`);
     }
   };
 
-  const handleDraftUrlChange = (url: string) => {
-    if (!activeDocument) return;
-    const updated = {
-      ...activeDocument,
-      has_draft: true,
-      save_state: "draft" as const,
-      request: { ...activeDocument.request, url },
-    };
-    setActiveDocument(updated);
+  const handleCycleTheme = async () => {
+    const next: ThemePreference =
+      theme === "light" ? "dark" : theme === "dark" ? "system" : "light";
+    setTheme(next);
     if (isTauriRuntime()) {
-      api.saveRequestDraft(updated.request).catch(() => {});
+      await api.setThemePreference(next).catch(() => {});
     }
   };
 
-  const activeProject = tree.projects.find((p) => p.id === selectedProjectId);
-  const activeCollection = activeProject?.collections.find(
-    (c) => c.id === selectedCollectionId,
-  );
+  const handleChangeTheme = async (next: ThemePreference) => {
+    setTheme(next);
+    if (isTauriRuntime()) {
+      await api.setThemePreference(next).catch(() => {});
+    }
+  };
+
+  const handleSaveShortcuts = async (next: KeyboardShortcuts) => {
+    setShortcuts(next);
+    if (isTauriRuntime()) {
+      await api.saveKeyboardShortcuts(next).catch(() => {});
+      setStatusMessage("Keyboard shortcuts updated.");
+    }
+  };
+
+  // Resizable Left Sidebar drag handle
+  const startSidebarResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      setSidebarWidth(startWidth + (ev.clientX - startX));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  // Resizable Bottom History drag handle
+  const startHistoryResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = historyHeight;
+    const onMove = (ev: MouseEvent) => {
+      setHistoryHeight(startHeight - (ev.clientY - startY));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   return (
     <div className="flex h-screen w-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* TOP TOOLBAR */}
-      <header
-        aria-label="Top toolbar"
-        className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3"
-      >
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            title={sidebarCollapsed ? "Show project tree" : "Hide project tree"}
-            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-          >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
-          </button>
+      <TopToolbar
+        tree={tree}
+        selectedProjectId={selectedProjectId}
+        selectedCollectionId={selectedCollectionId}
+        selectedRequestId={selectedRequestId}
+        activeDocument={activeDocument}
+        sidebarCollapsed={sidebarCollapsed}
+        theme={theme}
+        onToggleSidebar={toggleSidebar}
+        onSelectProject={(pid) => selectProject(pid)}
+        onSelectCollection={(pid, cid) => selectCollection(pid, cid)}
+        onSelectRequest={handleOpenRequest}
+        onNewProject={() => {
+          setCreatingTargetId(null);
+          setCreatingKind("project");
+        }}
+        onNewCollection={() => {
+          if (!selectedProjectId) return;
+          setCreatingTargetId(selectedProjectId);
+          setCreatingKind("collection");
+        }}
+        onNewRequest={() => {
+          if (!selectedCollectionId) return;
+          setCreatingTargetId(selectedCollectionId);
+          setCreatingKind("request");
+        }}
+        onSave={handleExplicitSave}
+        onSaveAs={() => {
+          if (activeDocument) setSaveAsRequest(activeDocument.request);
+        }}
+        onDiscardDraft={async () => {
+          if (!activeDocument || !isTauriRuntime()) return;
+          await api.discardRequestDraft(activeDocument.request.id);
+          const reverted = await api.getRequestDocument(
+            activeDocument.request.id,
+          );
+          openRequestTab(reverted);
+          await refreshTree();
+          setStatusMessage("Reverted to last committed revision.");
+        }}
+        onCycleTheme={handleCycleTheme}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
 
-          <span className="flex items-center gap-1.5 font-semibold tracking-tight">
-            <span className="inline-block h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />
-            ApiOTeam
-          </span>
-
-          <span className="mx-1 text-[var(--border-strong)]">/</span>
-
-          <nav
-            aria-label="Active context"
-            className="flex items-center gap-1 text-xs text-[var(--text-secondary)]"
-          >
-            <span>{activeProject?.name ?? "No Project"}</span>
-            {activeCollection && (
-              <>
-                <span className="text-[var(--text-muted)]">/</span>
-                <span>{activeCollection.name}</span>
-              </>
-            )}
-            {activeDocument && (
-              <>
-                <span className="text-[var(--text-muted)]">/</span>
-                <span className="font-medium text-[var(--text-primary)]">
-                  {activeDocument.request.name}
-                </span>
-              </>
-            )}
-          </nav>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setCreatingKind("project")}
-            className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-xs font-medium hover:bg-[var(--bg-hover)]"
-          >
-            <Plus className="h-3.5 w-3.5" /> Project
-          </button>
-          <button
-            type="button"
-            disabled={!selectedProjectId}
-            onClick={() => setCreatingKind("collection")}
-            className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-40"
-          >
-            <Plus className="h-3.5 w-3.5" /> Collection
-          </button>
-          <button
-            type="button"
-            disabled={!selectedCollectionId}
-            onClick={() => setCreatingKind("request")}
-            className="flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-40"
-          >
-            <Plus className="h-3.5 w-3.5" /> Request
-          </button>
-
-          <div className="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
-
-          <span
-            title="Synchronization is always manual and user-triggered (Phase 6)"
-            className="flex items-center gap-1.5 rounded border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)]"
-          >
-            <RefreshCw className="h-3 w-3" />
-            Local Only
-          </span>
-
-          <button
-            type="button"
-            onClick={handleCycleTheme}
-            title={`Theme: ${theme}`}
-            aria-label="Toggle theme"
-            className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-          >
-            {theme === "dark" ? (
-              <Moon className="h-4 w-4" />
-            ) : (
-              <Sun className="h-4 w-4" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            title="Application Settings"
-            aria-label="Settings"
-            className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-        </div>
-      </header>
-
-      {/* INLINE CREATE BAR (Phase 1 Foundation) */}
+      {/* INLINE CREATE BAR */}
       {creatingKind && (
         <form
           onSubmit={handleCreateSubmit}
@@ -361,6 +637,7 @@ export function App() {
             type="button"
             onClick={() => {
               setCreatingKind(null);
+              setCreatingTargetId(null);
               setNewItemName("");
             }}
             className="rounded px-2 py-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -370,175 +647,138 @@ export function App() {
         </form>
       )}
 
-      {/* BODY: SIDEBAR + MAIN WORKSPACE */}
+      {/* BODY: SIDEBAR + RESIZE HANDLE + MAIN WORKSPACE */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* A. LEFT SIDEBAR — PROJECT TREE */}
         {!sidebarCollapsed && (
-          <aside
-            aria-label="Project tree"
-            className="flex w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-          >
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-              <span>Projects</span>
-              <span>{tree.projects.length}</span>
-            </div>
+          <>
+            <ProjectTree
+              tree={tree}
+              width={sidebarWidth}
+              expandedProjects={expandedProjects}
+              expandedCollections={expandedCollections}
+              selectedProjectId={selectedProjectId}
+              selectedCollectionId={selectedCollectionId}
+              selectedRequestId={selectedRequestId}
+              onToggleProject={toggleProjectExpanded}
+              onToggleCollection={toggleCollectionExpanded}
+              onSelectProject={(id) => selectProject(id)}
+              onSelectCollection={(pid, cid) => selectCollection(pid, cid)}
+              onOpenRequest={handleOpenRequest}
+              onCreateCollection={(pid) => {
+                selectProject(pid);
+                setCreatingTargetId(pid);
+                setCreatingKind("collection");
+              }}
+              onCreateRequest={(pid, cid) => {
+                selectCollection(pid, cid);
+                setCreatingTargetId(cid);
+                setCreatingKind("request");
+              }}
+              onOpenEntitySettings={(kind, id) =>
+                setEntitySettings({ kind, id })
+              }
+              onRename={async (kind, id, newName) => {
+                if (!isTauriRuntime()) return;
+                try {
+                  if (kind === "project") await api.renameProject(id, newName);
+                  else if (kind === "collection")
+                    await api.renameCollection(id, newName);
+                  else await api.renameRequest(id, newName);
+                  await refreshTree();
+                  if (activeDocument) {
+                    const refreshed = await api.getRequestDocument(
+                      activeDocument.request.id,
+                    );
+                    openRequestTab(refreshed);
+                  }
+                  setStatusMessage(`Renamed ${kind} to "${newName}".`);
+                } catch (err) {
+                  setStatusMessage(`Rename failed: ${String(err)}`);
+                }
+              }}
+              onDuplicate={async (kind, id, name) => {
+                if (!isTauriRuntime()) return;
+                try {
+                  const copyName = `${name} (Copy)`;
+                  if (kind === "project") {
+                    const p = await api.duplicateProject(id, copyName);
+                    selectProject(p.id);
+                  } else if (kind === "collection") {
+                    const c = await api.duplicateCollection(id, copyName);
+                    selectCollection(c.project_id, c.id);
+                  } else {
+                    const r = await api.duplicateRequest(id, copyName);
+                    openRequestTab(await api.getRequestDocument(r.id));
+                  }
+                  await refreshTree();
+                  setStatusMessage(`Duplicated ${kind} as "${copyName}".`);
+                } catch (err) {
+                  setStatusMessage(`Duplicate failed: ${String(err)}`);
+                }
+              }}
+              onDelete={(kind, id, name) =>
+                setDeleteTarget({ kind, id, name })
+              }
+              onSaveRequestAs={async (requestId) => {
+                if (!isTauriRuntime()) return;
+                const doc = await api.getRequestDocument(requestId);
+                setSaveAsRequest(doc.request);
+              }}
+              onDiscardRequestDraft={async (requestId) => {
+                if (!isTauriRuntime()) return;
+                await api.discardRequestDraft(requestId);
+                await refreshTree();
+                if (activeDocument?.request.id === requestId) {
+                  openRequestTab(await api.getRequestDocument(requestId));
+                }
+                setStatusMessage("Uncommitted draft discarded.");
+              }}
+              onMoveRequest={async (requestId, targetCollectionId) => {
+                if (!isTauriRuntime()) return;
+                try {
+                  await api.moveRequest(requestId, targetCollectionId);
+                  await refreshTree();
+                  if (activeDocument?.request.id === requestId) {
+                    openRequestTab(await api.getRequestDocument(requestId));
+                  }
+                  setStatusMessage("Moved request (UUIDv7 preserved).");
+                } catch (err) {
+                  setStatusMessage(`Move failed: ${String(err)}`);
+                }
+              }}
+              onReorderRequests={async (collectionId, orderedIds) => {
+                if (!isTauriRuntime()) return;
+                await api.reorderRequests(collectionId, orderedIds);
+                await refreshTree();
+              }}
+              onReorderCollections={async (projectId, orderedIds) => {
+                if (!isTauriRuntime()) return;
+                await api.reorderCollections(projectId, orderedIds);
+                await refreshTree();
+              }}
+            />
 
-            <div className="flex-1 overflow-y-auto p-1.5">
-              {tree.projects.length === 0 ? (
-                <div className="px-2 py-6 text-center text-xs text-[var(--text-muted)]">
-                  No projects yet. Create a project in the top toolbar to get
-                  started locally.
-                </div>
-              ) : (
-                tree.projects.map((project) => {
-                  const projOpen = expandedProjects[project.id] ?? true;
-                  return (
-                    <div key={project.id} className="mb-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectProject(project.id);
-                          toggleProjectExpanded(project.id);
-                        }}
-                        className={`flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs font-medium hover:bg-[var(--bg-subtle)] ${
-                          selectedProjectId === project.id &&
-                          !selectedCollectionId
-                            ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                            : ""
-                        }`}
-                      >
-                        {projOpen ? (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        )}
-                        <span className="truncate flex-1">{project.name}</span>
-                        <SaveStateDot state={project.save_state} />
-                      </button>
-
-                      {projOpen && (
-                        <div className="ml-3 border-l border-[var(--border-subtle)] pl-1.5">
-                          {project.collections.map((collection) => {
-                            const colOpen =
-                              expandedCollections[collection.id] ?? true;
-                            return (
-                              <div key={collection.id} className="mt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    selectCollection(project.id, collection.id);
-                                    toggleCollectionExpanded(collection.id);
-                                  }}
-                                  className={`flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-subtle)] ${
-                                    selectedCollectionId === collection.id &&
-                                    !selectedRequestId
-                                      ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                                      : ""
-                                  }`}
-                                >
-                                  {colOpen ? (
-                                    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                                  ) : (
-                                    <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                                  )}
-                                  <span className="truncate flex-1">
-                                    {collection.name}
-                                  </span>
-                                  <SaveStateDot state={collection.save_state} />
-                                </button>
-
-                                {colOpen && (
-                                  <div className="ml-3 space-y-0.5 pl-1">
-                                    {collection.requests.map((req) => (
-                                      <button
-                                        key={req.id}
-                                        type="button"
-                                        onClick={() => handleOpenRequest(req.id)}
-                                        className={`flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-subtle)] ${
-                                          selectedRequestId === req.id
-                                            ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
-                                            : ""
-                                        }`}
-                                      >
-                                        <span
-                                          className={`font-mono-tabular w-11 shrink-0 text-[10px] font-bold ${methodColor(
-                                            req.method,
-                                          )}`}
-                                        >
-                                          {req.method}
-                                        </span>
-                                        <span className="truncate flex-1">
-                                          {req.name}
-                                        </span>
-                                        <SaveStateDot state={req.save_state} />
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </aside>
+            {/* Vertical Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              onMouseDown={startSidebarResize}
+              className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[var(--accent)]"
+            />
+          </>
         )}
 
         {/* B. MAIN AREA + C. BOTTOM RESPONSE HISTORY */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* REQUEST TABS BAR */}
-          <div
-            role="tablist"
-            aria-label="Open requests"
-            className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2"
-          >
-            {openTabs.length === 0 ? (
-              <span className="px-2 text-xs text-[var(--text-muted)]">
-                No open requests
-              </span>
-            ) : (
-              openTabs.map((tab) => {
-                const isActive = tab.requestId === selectedRequestId;
-                return (
-                  <div
-                    key={tab.requestId}
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => handleOpenRequest(tab.requestId)}
-                    className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-t border px-2.5 text-xs ${
-                      isActive
-                        ? "border-[var(--border-subtle)] border-b-transparent bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
-                        : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <span
-                      className={`font-mono-tabular text-[10px] font-bold ${methodColor(
-                        tab.method,
-                      )}`}
-                    >
-                      {tab.method}
-                    </span>
-                    <span className="max-w-36 truncate">{tab.title}</span>
-                    <button
-                      type="button"
-                      aria-label={`Close ${tab.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(tab.requestId);
-                      }}
-                      className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
+          <RequestTabBar
+            tabs={openTabs}
+            activeRequestId={selectedRequestId}
+            onSelectTab={handleOpenRequest}
+            onRequestCloseTab={handleRequestCloseTab}
+            onCloseOtherTabs={(keepId) => closeOtherTabs(keepId)}
+            onCloseAllTabs={() => closeAllTabs()}
+            onReorderTabs={reorderTabs}
+          />
 
           {/* B. MAIN REQUEST CANVAS */}
           <main
@@ -546,66 +786,116 @@ export function App() {
             className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]"
           >
             {activeDocument ? (
-              <div className="flex flex-1 flex-col p-4 gap-3 overflow-auto">
-                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                  <span>
-                    {activeDocument.project_name} /{" "}
-                    {activeDocument.collection_name} /{" "}
-                    <strong className="text-[var(--text-primary)]">
-                      {activeDocument.request.name}
-                    </strong>
-                  </span>
-                  <span className="flex items-center gap-2 font-mono-tabular">
-                    <span>rev {activeDocument.request.revision}</span>
-                    <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 uppercase text-[10px]">
+              <div className="flex flex-1 flex-col gap-3 overflow-auto p-4">
+                <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                  <div className="flex items-center gap-1.5 truncate">
+                    <span>{activeDocument.project_name}</span>
+                    <span className="text-[var(--text-muted)]">/</span>
+                    <span>{activeDocument.collection_name}</span>
+                    <span className="text-[var(--text-muted)]">/</span>
+                    <input
+                      aria-label="Request name"
+                      value={activeDocument.request.name}
+                      onChange={(e) =>
+                        scheduleDraftSave({
+                          ...activeDocument.request,
+                          name: e.target.value,
+                        })
+                      }
+                      className="rounded border border-transparent bg-transparent px-1 py-0.5 font-semibold text-[var(--text-primary)] outline-none hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-canvas)]"
+                    />
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular">
+                    <button
+                      type="button"
+                      disabled={!activeDocument.can_undo}
+                      onClick={handleUndo}
+                      title={`Undo (${shortcuts.undo})`}
+                      className="rounded border border-[var(--border-subtle)] p-1 hover:bg-[var(--bg-subtle)] disabled:opacity-35"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!activeDocument.can_redo}
+                      onClick={handleRedo}
+                      title={`Redo (${shortcuts.redo})`}
+                      className="rounded border border-[var(--border-subtle)] p-1 hover:bg-[var(--bg-subtle)] disabled:opacity-35"
+                    >
+                      <Redo2 className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="ml-1 text-[11px] text-[var(--text-muted)]">
+                      rev {activeDocument.request.revision}
+                    </span>
+                    <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] uppercase">
                       {activeDocument.save_state}
                     </span>
-                  </span>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="font-mono-tabular rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-bold">
-                    {activeDocument.request.method.kind === "custom"
-                      ? activeDocument.request.method.value
-                      : activeDocument.request.method.kind.toUpperCase()}
-                  </span>
+                  <select
+                    aria-label="HTTP Method"
+                    value={methodToLabel(activeDocument.request.method)}
+                    onChange={(e) =>
+                      scheduleDraftSave({
+                        ...activeDocument.request,
+                        method: labelToMethod(e.target.value),
+                      })
+                    }
+                    className="font-mono-tabular rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-bold outline-none focus:border-[var(--accent)]"
+                  >
+                    {STANDARD_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+
                   <input
                     aria-label="Request URL"
                     value={activeDocument.request.url}
-                    onChange={(e) => handleDraftUrlChange(e.target.value)}
+                    onChange={(e) =>
+                      scheduleDraftSave({
+                        ...activeDocument.request,
+                        url: e.target.value,
+                      })
+                    }
                     placeholder="https://{{base_url}}/endpoint"
                     className="font-mono-tabular flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
                   />
+
                   <button
                     type="button"
-                    onClick={() => {
-                      if (!isTauriRuntime()) return;
-                      api
-                        .commitRequest(activeDocument.request)
-                        .then(async (committed) => {
-                          openRequestTab(
-                            await api.getRequestDocument(committed.id),
-                          );
-                          setTree(await api.getTreeOverview());
-                          setStatusMessage(
-                            `Saved "${committed.name}" (rev ${committed.revision}).`,
-                          );
-                        })
-                        .catch((err) =>
-                          setStatusMessage(`Save failed: ${String(err)}`),
-                        );
-                    }}
+                    onClick={handleExplicitSave}
                     className="flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)]"
                   >
-                    <Save className="h-3.5 w-3.5" /> Save (Ctrl+S)
+                    <Save className="h-3.5 w-3.5" /> Save
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSaveAsRequest(activeDocument.request)}
+                    className="flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Save As
                   </button>
                 </div>
 
                 <div className="flex-1 rounded border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-6 text-xs text-[var(--text-secondary)]">
-                  Request tabs (Params, Headers, Auth, Body, Settings) and live
-                  HTTP execution are scheduled for Phase 2 &amp; Phase 3. Draft
-                  edits to this request are automatically protected in SQLite
-                  and committed explicitly on <kbd>Ctrl+S</kbd>.
+                  <p className="font-medium text-[var(--text-primary)]">
+                    Phase 2 Project Management Ready
+                  </p>
+                  <p className="mt-1">
+                    Project &amp; Collection variables, drag-and-drop ordering,
+                    context menus, Undo/Redo, multi-tab session persistence,
+                    Save As, and lossless SQLite relocation are active. Full
+                    HTTP execution, Params, Headers, Auth (Basic / Bearer / JWT
+                    / OAuth 1.0 / OAuth 2.0 PKCE), CodeMirror 6{" "}
+                    <code>{"{{variable}}"}</code> popovers, and Binary/HEX body
+                    editors land in <strong>Phase 3</strong>.
+                  </p>
                 </div>
               </div>
             ) : (
@@ -614,20 +904,29 @@ export function App() {
                   ApiOTeam — Local-First API Studio
                 </h1>
                 <p className="max-w-md text-xs text-[var(--text-secondary)]">
-                  Select a request from the project tree or create a new
-                  Project, Collection, and Request. Everything is stored locally
-                  in SQLite with zero accounts required.
+                  Select a request from the project tree or right-click any
+                  Project or Collection to manage variables, rename, duplicate,
+                  or create requests. Everything is stored locally in SQLite.
                 </p>
               </div>
             )}
           </main>
 
+          {/* Horizontal Resize Handle above Response History */}
+          {!historyCollapsed && (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              onMouseDown={startHistoryResize}
+              className="h-1 shrink-0 cursor-row-resize bg-transparent transition-colors hover:bg-[var(--accent)]"
+            />
+          )}
+
           {/* C. BOTTOM AREA — RESPONSE HISTORY */}
           <section
             aria-label="Response history"
-            className={`flex shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
-              historyCollapsed ? "h-8" : "h-40"
-            }`}
+            style={{ height: historyCollapsed ? 32 : historyHeight }}
+            className="flex shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]"
           >
             <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 text-xs">
               <span className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
@@ -651,7 +950,7 @@ export function App() {
               <div className="flex flex-1 items-center justify-center px-4 text-xs text-[var(--text-muted)]">
                 No responses recorded yet. Executed HTTP responses will appear
                 here (latest 10 loaded by default, older entries lazy-loaded on
-                scroll).
+                scroll in Phase 4).
               </div>
             )}
           </section>
@@ -664,17 +963,21 @@ export function App() {
         className="flex h-6 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[11px] text-[var(--text-secondary)]"
       >
         <div className="flex items-center gap-3 truncate">
-          <span className="flex items-center gap-1 font-mono-tabular truncate">
-            <Database className="h-3 w-3 shrink-0" />
-            {appInfo?.database_path ?? "SQLite (Desktop Runtime)"}
-          </span>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Click to configure SQLite database location"
+            className="font-mono-tabular truncate hover:text-[var(--text-primary)]"
+          >
+            DB: {appInfo?.database_path ?? "SQLite (Desktop Runtime)"}
+          </button>
           {appInfo?.is_portable && (
             <span className="rounded bg-[var(--accent-soft)] px-1.5 text-[10px] font-medium text-[var(--accent-text)]">
               Portable
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex shrink-0 items-center gap-3">
           {statusMessage && (
             <span className="text-[var(--text-primary)]">{statusMessage}</span>
           )}
@@ -683,6 +986,141 @@ export function App() {
           </span>
         </div>
       </footer>
+
+      {/* MODALS */}
+      {saveAsRequest && (
+        <SaveAsModal
+          tree={tree}
+          initialName={saveAsRequest.name}
+          initialCollectionId={saveAsRequest.collection_id}
+          onCancel={() => setSaveAsRequest(null)}
+          onConfirm={async (targetCollectionId, newName) => {
+            if (!isTauriRuntime()) return;
+            try {
+              const created = await api.saveRequestAs(
+                saveAsRequest,
+                targetCollectionId,
+                newName,
+              );
+              await refreshTree();
+              openRequestTab(await api.getRequestDocument(created.id));
+              setSaveAsRequest(null);
+              setStatusMessage(`Saved copy "${created.name}" to SQLite.`);
+            } catch (err) {
+              setStatusMessage(`Save As failed: ${String(err)}`);
+            }
+          }}
+        />
+      )}
+
+      {deleteTarget && (
+        <ConfirmDeleteModal
+          kind={deleteTarget.kind}
+          name={deleteTarget.name}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={async () => {
+            if (!isTauriRuntime()) return;
+            const target = deleteTarget;
+            setDeleteTarget(null);
+            try {
+              if (target.kind === "project") {
+                await api.deleteProject(target.id);
+              } else if (target.kind === "collection") {
+                await api.deleteCollection(target.id);
+              } else {
+                await api.deleteRequest(target.id);
+                closeTab(target.id);
+              }
+              await refreshTree();
+              setStatusMessage(`Deleted ${target.kind} "${target.name}".`);
+            } catch (err) {
+              setStatusMessage(`Delete failed: ${String(err)}`);
+            }
+          }}
+        />
+      )}
+
+      {unsavedPrompt && (
+        <UnsavedChangesModal
+          title={unsavedPrompt.title}
+          drafts={unsavedPrompt.drafts}
+          onCancel={() => setUnsavedPrompt(null)}
+          onSaveAndContinue={async () => {
+            const prompt = unsavedPrompt;
+            setUnsavedPrompt(null);
+            if (!isTauriRuntime()) return;
+            if (prompt.action === "close_tab" && prompt.tabRequestId) {
+              const doc = await api.getRequestDocument(prompt.tabRequestId);
+              await api.commitRequest(doc.request);
+              await refreshTree();
+              const nextId = closeTab(prompt.tabRequestId);
+              if (nextId) await handleOpenRequest(nextId);
+            } else {
+              await api.commitAllDrafts();
+              allowWindowCloseRef.current = true;
+              await getCurrentWindow().close();
+            }
+          }}
+          onKeepDraftsAndContinue={async () => {
+            const prompt = unsavedPrompt;
+            setUnsavedPrompt(null);
+            if (prompt.action === "close_tab" && prompt.tabRequestId) {
+              const nextId = closeTab(prompt.tabRequestId);
+              if (nextId && isTauriRuntime()) await handleOpenRequest(nextId);
+            } else if (isTauriRuntime()) {
+              allowWindowCloseRef.current = true;
+              await getCurrentWindow().close();
+            }
+          }}
+          onDiscardAndContinue={async () => {
+            const prompt = unsavedPrompt;
+            setUnsavedPrompt(null);
+            if (!isTauriRuntime()) return;
+            if (prompt.action === "close_tab" && prompt.tabRequestId) {
+              await api.discardRequestDraft(prompt.tabRequestId);
+              await refreshTree();
+              const nextId = closeTab(prompt.tabRequestId);
+              if (nextId) await handleOpenRequest(nextId);
+            } else {
+              await api.discardAllDrafts();
+              allowWindowCloseRef.current = true;
+              await getCurrentWindow().close();
+            }
+          }}
+        />
+      )}
+
+      {entitySettings && (
+        <EntitySettingsModal
+          kind={entitySettings.kind}
+          entityId={entitySettings.id}
+          onClose={() => setEntitySettings(null)}
+          onSaved={async (msg) => {
+            await refreshTree();
+            if (activeDocument) {
+              openRequestTab(
+                await api.getRequestDocument(activeDocument.request.id),
+              );
+            }
+            setStatusMessage(msg);
+          }}
+        />
+      )}
+
+      {settingsOpen && (
+        <AppSettingsModal
+          appInfo={appInfo}
+          theme={theme}
+          shortcuts={shortcuts}
+          onChangeTheme={handleChangeTheme}
+          onSaveShortcuts={handleSaveShortcuts}
+          onDatabaseRelocated={(info, summary) => {
+            setAppInfo(info);
+            setStatusMessage(summary);
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
     </div>
   );
 }

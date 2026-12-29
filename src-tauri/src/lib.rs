@@ -1,9 +1,11 @@
 use apio_domain::{
-    AppInfo, BlobId, ClientId, Collection, CollectionId, HttpMethod, Project, ProjectId, Request,
-    RequestDocument, RequestId, ThemePreference, TreeOverview,
+    AppInfo, BlobId, ClientId, Collection, CollectionId, HttpMethod, KeyboardShortcuts, Project,
+    ProjectId, Request, RequestDocument, RequestId, SecretRef, ThemePreference, TreeOverview,
+    UncommittedDraftSummary, UndoRedoState,
 };
 use apio_secrets::{OsKeyringStore, SecretStore};
-use apio_storage_sqlite::{BootstrapConfig, SqliteDatabase};
+use apio_storage_sqlite::{BootstrapConfig, RelocationReport, SqliteDatabase};
+use secrecy::SecretString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::http::{Response as HttpResponse, StatusCode};
@@ -35,6 +37,10 @@ fn get_tree_overview(state: State<'_, AppState>) -> Result<TreeOverview, String>
     state.db.get_tree_overview().map_err(|e| e.to_string())
 }
 
+// -----------------------------------------------------------------------------
+// Project CRUD & Settings
+// -----------------------------------------------------------------------------
+
 #[tauri::command]
 fn create_project(
     state: State<'_, AppState>,
@@ -46,6 +52,55 @@ fn create_project(
         .create_project(name, description.unwrap_or_default(), state.client_id)
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+fn get_project(state: State<'_, AppState>, project_id: ProjectId) -> Result<Project, String> {
+    state.db.get_project(project_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn update_project(state: State<'_, AppState>, project: Project) -> Result<Project, String> {
+    state
+        .db
+        .update_project(project, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_project(
+    state: State<'_, AppState>,
+    project_id: ProjectId,
+    new_name: String,
+) -> Result<Project, String> {
+    state
+        .db
+        .rename_project(project_id, new_name, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn duplicate_project(
+    state: State<'_, AppState>,
+    project_id: ProjectId,
+    new_name: String,
+) -> Result<Project, String> {
+    state
+        .db
+        .duplicate_project(project_id, new_name, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_project(state: State<'_, AppState>, project_id: ProjectId) -> Result<usize, String> {
+    state
+        .db
+        .delete_project(project_id, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+// -----------------------------------------------------------------------------
+// Collection CRUD, Settings & Ordering
+// -----------------------------------------------------------------------------
 
 #[tauri::command]
 fn create_collection(
@@ -64,6 +119,79 @@ fn create_collection(
         )
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+fn get_collection(
+    state: State<'_, AppState>,
+    collection_id: CollectionId,
+) -> Result<Collection, String> {
+    state
+        .db
+        .get_collection(collection_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn update_collection(
+    state: State<'_, AppState>,
+    collection: Collection,
+) -> Result<Collection, String> {
+    state
+        .db
+        .update_collection(collection, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_collection(
+    state: State<'_, AppState>,
+    collection_id: CollectionId,
+    new_name: String,
+) -> Result<Collection, String> {
+    state
+        .db
+        .rename_collection(collection_id, new_name, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn duplicate_collection(
+    state: State<'_, AppState>,
+    collection_id: CollectionId,
+    new_name: String,
+) -> Result<Collection, String> {
+    state
+        .db
+        .duplicate_collection(collection_id, new_name, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reorder_collections(
+    state: State<'_, AppState>,
+    project_id: ProjectId,
+    ordered_ids: Vec<CollectionId>,
+) -> Result<(), String> {
+    state
+        .db
+        .reorder_collections(project_id, &ordered_ids, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_collection(
+    state: State<'_, AppState>,
+    collection_id: CollectionId,
+) -> Result<usize, String> {
+    state
+        .db
+        .delete_collection(collection_id, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+// -----------------------------------------------------------------------------
+// Request CRUD, Drafts, Commit, Save As, Undo/Redo, Move & Reorder
+// -----------------------------------------------------------------------------
 
 #[tauri::command]
 fn create_request(
@@ -101,7 +229,10 @@ fn get_request_document(
 }
 
 #[tauri::command]
-fn save_request_draft(state: State<'_, AppState>, request: Request) -> Result<(), String> {
+fn save_request_draft(
+    state: State<'_, AppState>,
+    request: Request,
+) -> Result<UndoRedoState, String> {
     state
         .db
         .save_request_draft(&request)
@@ -130,6 +261,76 @@ fn save_request_as(
 }
 
 #[tauri::command]
+fn rename_request(
+    state: State<'_, AppState>,
+    request_id: RequestId,
+    new_name: String,
+) -> Result<Request, String> {
+    state
+        .db
+        .rename_request(request_id, new_name, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn duplicate_request(
+    state: State<'_, AppState>,
+    request_id: RequestId,
+    new_name: String,
+) -> Result<Request, String> {
+    state
+        .db
+        .duplicate_request(request_id, new_name, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn move_request(
+    state: State<'_, AppState>,
+    request_id: RequestId,
+    target_collection_id: CollectionId,
+) -> Result<Request, String> {
+    state
+        .db
+        .move_request(request_id, target_collection_id, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reorder_requests(
+    state: State<'_, AppState>,
+    collection_id: CollectionId,
+    ordered_ids: Vec<RequestId>,
+) -> Result<(), String> {
+    state
+        .db
+        .reorder_requests(collection_id, &ordered_ids, state.client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn undo_request_draft(
+    state: State<'_, AppState>,
+    request_id: RequestId,
+) -> Result<RequestDocument, String> {
+    state
+        .db
+        .undo_request_draft(request_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn redo_request_draft(
+    state: State<'_, AppState>,
+    request_id: RequestId,
+) -> Result<RequestDocument, String> {
+    state
+        .db
+        .redo_request_draft(request_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn discard_request_draft(
     state: State<'_, AppState>,
     request_id: RequestId,
@@ -141,22 +342,26 @@ fn discard_request_draft(
 }
 
 #[tauri::command]
-fn delete_project(state: State<'_, AppState>, project_id: ProjectId) -> Result<usize, String> {
+fn list_uncommitted_drafts(
+    state: State<'_, AppState>,
+) -> Result<Vec<UncommittedDraftSummary>, String> {
     state
         .db
-        .delete_project(project_id, state.client_id)
+        .list_uncommitted_drafts()
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn delete_collection(
-    state: State<'_, AppState>,
-    collection_id: CollectionId,
-) -> Result<usize, String> {
+fn commit_all_drafts(state: State<'_, AppState>) -> Result<usize, String> {
     state
         .db
-        .delete_collection(collection_id, state.client_id)
+        .commit_all_drafts(state.client_id)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn discard_all_drafts(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.discard_all_drafts().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -167,9 +372,84 @@ fn delete_request(state: State<'_, AppState>, request_id: RequestId) -> Result<b
         .map_err(|e| e.to_string())
 }
 
+// -----------------------------------------------------------------------------
+// Secret Credential Store Commands (OS Keyring)
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+fn set_secret_value(
+    state: State<'_, AppState>,
+    secret_ref: SecretRef,
+    value: String,
+) -> Result<(), String> {
+    state
+        .secrets
+        .set(&secret_ref, SecretString::from(value))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn has_secret_value(
+    state: State<'_, AppState>,
+    secret_ref: SecretRef,
+) -> Result<bool, String> {
+    state
+        .secrets
+        .get(&secret_ref)
+        .map(|opt| opt.is_some())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_secret_value(
+    state: State<'_, AppState>,
+    secret_ref: SecretRef,
+) -> Result<(), String> {
+    state
+        .secrets
+        .delete(&secret_ref)
+        .map_err(|e| e.to_string())
+}
+
+// -----------------------------------------------------------------------------
+// Database Maintenance, Relocation, Theme, Shortcuts & UI Session
+// -----------------------------------------------------------------------------
+
 #[tauri::command]
 fn checkpoint_database(state: State<'_, AppState>) -> Result<(), String> {
     state.db.checkpoint_passive().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn relocate_database(
+    state: State<'_, AppState>,
+    new_path: String,
+    delete_old: bool,
+) -> Result<RelocationReport, String> {
+    let dest = PathBuf::from(new_path.trim());
+    if dest.as_os_str().is_empty() {
+        return Err("Target database path cannot be empty.".to_string());
+    }
+    let report = state.db.relocate_to(&dest).map_err(|e| e.to_string())?;
+
+    let bootstrap = BootstrapConfig {
+        format_version: apio_storage_sqlite::bootstrap::BOOTSTRAP_FORMAT_VERSION,
+        database_path: report.new_path.clone(),
+        previous_database_path: Some(report.old_path.clone()),
+    };
+    bootstrap
+        .save_atomic(&state.bootstrap_file)
+        .map_err(|e| e.to_string())?;
+
+    if delete_old && report.old_path != report.new_path {
+        let _ = std::fs::remove_file(&report.old_path);
+        let wal = PathBuf::from(format!("{}-wal", report.old_path.to_string_lossy()));
+        let shm = PathBuf::from(format!("{}-shm", report.old_path.to_string_lossy()));
+        let _ = std::fs::remove_file(wal);
+        let _ = std::fs::remove_file(shm);
+    }
+
+    Ok(report)
 }
 
 #[tauri::command]
@@ -178,6 +458,22 @@ fn set_theme_preference(
     theme: ThemePreference,
 ) -> Result<(), String> {
     state.db.set_theme(theme).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_keyboard_shortcuts(state: State<'_, AppState>) -> Result<KeyboardShortcuts, String> {
+    state.db.get_shortcuts().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_keyboard_shortcuts(
+    state: State<'_, AppState>,
+    shortcuts: KeyboardShortcuts,
+) -> Result<(), String> {
+    state
+        .db
+        .save_shortcuts(&shortcuts)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -300,18 +596,42 @@ pub fn run() {
             get_app_info,
             get_tree_overview,
             create_project,
+            get_project,
+            update_project,
+            rename_project,
+            duplicate_project,
+            delete_project,
             create_collection,
+            get_collection,
+            update_collection,
+            rename_collection,
+            duplicate_collection,
+            reorder_collections,
+            delete_collection,
             create_request,
             get_request_document,
             save_request_draft,
             commit_request,
             save_request_as,
+            rename_request,
+            duplicate_request,
+            move_request,
+            reorder_requests,
+            undo_request_draft,
+            redo_request_draft,
             discard_request_draft,
-            delete_project,
-            delete_collection,
+            list_uncommitted_drafts,
+            commit_all_drafts,
+            discard_all_drafts,
             delete_request,
+            set_secret_value,
+            has_secret_value,
+            delete_secret_value,
             checkpoint_database,
+            relocate_database,
             set_theme_preference,
+            get_keyboard_shortcuts,
+            save_keyboard_shortcuts,
             get_ui_session,
             save_ui_session,
         ])

@@ -241,52 +241,69 @@ impl SqliteDatabase {
                 }
             };
 
+            let undo_redo =
+                crate::history::get_request_undo_redo_state(conn, &request_id.to_string())?;
+
             Ok(RequestDocument {
                 request,
                 has_draft,
                 save_state,
                 project_name,
                 collection_name,
+                can_undo: undo_redo.can_undo,
+                can_redo: undo_redo.can_redo,
             })
         })
     }
 
     /// Auto-persists an in-progress Request draft to `entity_drafts` for crash recovery
-    /// without bumping canonical `revision` or modifying committed state.
-    pub fn save_request_draft(&self, request: &Request) -> Result<(), StorageError> {
+    /// and appends an undoable snapshot to `edit_history` without bumping canonical `revision`.
+    pub fn save_request_draft(
+        &self,
+        request: &Request,
+    ) -> Result<apio_domain::UndoRedoState, StorageError> {
         self.with_conn(|conn| {
-            let base_rev: i64 = conn
-                .query_row(
-                    "SELECT revision FROM requests WHERE id = ?1 AND deleted = 0",
-                    params![request.id.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| StorageError::NotFound {
-                    entity_type: "request",
-                    id: request.id.to_string(),
-                })?;
+            let (committed, _, _, committed_hash) =
+                load_committed_request_with_names(conn, request.id)?;
+            let draft_hash = hash_request(request)?;
 
-            conn.execute(
-                "INSERT INTO entity_drafts (
-                    entity_type, entity_id, draft_payload_json, base_revision, is_new_uncommitted, updated_at
-                ) VALUES ('request', ?1, ?2, ?3, 0, ?4)
-                ON CONFLICT(entity_type, entity_id) DO UPDATE SET
-                    draft_payload_json = excluded.draft_payload_json,
-                    updated_at = excluded.updated_at",
-                params![
-                    request.id.to_string(),
-                    serde_json::to_string(request)?,
-                    base_rev,
-                    Utc::now().to_rfc3339(),
-                ],
+            let tx = conn.transaction()?;
+            let undo_redo = crate::history::record_request_edit(
+                &tx,
+                &request.id.to_string(),
+                &committed,
+                request,
             )?;
-            Ok(())
+
+            if draft_hash == committed_hash {
+                tx.execute(
+                    "DELETE FROM entity_drafts WHERE entity_type = 'request' AND entity_id = ?1",
+                    params![request.id.to_string()],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO entity_drafts (
+                        entity_type, entity_id, draft_payload_json, base_revision, is_new_uncommitted, updated_at
+                    ) VALUES ('request', ?1, ?2, ?3, 0, ?4)
+                    ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                        draft_payload_json = excluded.draft_payload_json,
+                        updated_at = excluded.updated_at",
+                    params![
+                        request.id.to_string(),
+                        serde_json::to_string(request)?,
+                        committed.meta.revision as i64,
+                        Utc::now().to_rfc3339(),
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(undo_redo)
         })
     }
 
     /// Explicit save (`CTRL+S` / Menu -> Save): commits the Request into canonical SQLite tables,
-    /// increments `revision`, clears the draft, and checkpoints the WAL. Never triggers remote sync.
+    /// increments `revision`, clears the draft & edit history, and checkpoints the WAL.
+    /// Never triggers remote sync.
     pub fn commit_request(
         &self,
         mut request: Request,
@@ -354,6 +371,7 @@ impl SqliteDatabase {
                 "DELETE FROM entity_drafts WHERE entity_type = 'request' AND entity_id = ?1",
                 params![request.id.to_string()],
             )?;
+            crate::history::clear_request_history(&tx, &request.id.to_string())?;
             tx.commit()?;
             Ok(request)
         })?;
@@ -398,13 +416,16 @@ impl SqliteDatabase {
         Ok(created)
     }
 
-    /// Discards an uncommitted draft, reverting cleanly to the last committed Request revision.
+    /// Discards an uncommitted draft and its undo history, reverting cleanly to the last committed revision.
     pub fn discard_request_draft(&self, request_id: RequestId) -> Result<(), StorageError> {
         self.with_conn(|conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "DELETE FROM entity_drafts WHERE entity_type = 'request' AND entity_id = ?1",
                 params![request_id.to_string()],
             )?;
+            crate::history::clear_request_history(&tx, &request_id.to_string())?;
+            tx.commit()?;
             Ok(())
         })
     }
@@ -591,12 +612,12 @@ impl SqliteDatabase {
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
 
-            // Load active collections newest-first
+            // Load active collections (newest-first by default, respecting custom drag-and-drop sort_order)
             let mut col_stmt = conn.prepare(
                 "SELECT id, project_id, name, content_hash, created_at
                  FROM collections
                  WHERE deleted = 0
-                 ORDER BY created_at DESC, id DESC",
+                 ORDER BY sort_order ASC, created_at DESC, id DESC",
             )?;
             let cols_raw: Vec<(String, String, String, String, String)> = col_stmt
                 .query_map([], |r| {
@@ -604,12 +625,12 @@ impl SqliteDatabase {
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
 
-            // Load active requests newest-first
+            // Load active requests (newest-first by default, respecting custom drag-and-drop sort_order)
             let mut req_stmt = conn.prepare(
                 "SELECT id, collection_id, project_id, name, method, content_hash, created_at
                  FROM requests
                  WHERE deleted = 0
-                 ORDER BY created_at DESC, id DESC",
+                 ORDER BY sort_order ASC, created_at DESC, id DESC",
             )?;
             let reqs_raw: Vec<(String, String, String, String, String, String, String)> = req_stmt
                 .query_map([], |r| {
@@ -714,7 +735,7 @@ fn maybe_record_tombstone(
     Ok(true)
 }
 
-fn insert_request_row(conn: &Connection, request: &Request) -> Result<(), StorageError> {
+pub(crate) fn insert_request_row(conn: &Connection, request: &Request) -> Result<(), StorageError> {
     let content_hash = hash_request(request)?;
     conn.execute(
         "INSERT INTO requests (
@@ -746,7 +767,7 @@ fn insert_request_row(conn: &Connection, request: &Request) -> Result<(), Storag
     Ok(())
 }
 
-fn load_committed_request_with_names(
+pub(crate) fn load_committed_request_with_names(
     conn: &Connection,
     request_id: RequestId,
 ) -> Result<(Request, String, String, String), StorageError> {
@@ -921,7 +942,7 @@ fn compute_save_state(
     EntitySaveState::Clean
 }
 
-fn hash_project(p: &Project) -> Result<String, StorageError> {
+pub(crate) fn hash_project(p: &Project) -> Result<String, StorageError> {
     Ok(compute_content_hash(&ProjectHashPayload {
         id: p.id,
         name: &p.name,
@@ -931,7 +952,7 @@ fn hash_project(p: &Project) -> Result<String, StorageError> {
     })?)
 }
 
-fn hash_collection(c: &Collection) -> Result<String, StorageError> {
+pub(crate) fn hash_collection(c: &Collection) -> Result<String, StorageError> {
     Ok(compute_content_hash(&CollectionHashPayload {
         id: c.id,
         project_id: c.project_id,
@@ -943,7 +964,7 @@ fn hash_collection(c: &Collection) -> Result<String, StorageError> {
     })?)
 }
 
-fn hash_request(r: &Request) -> Result<String, StorageError> {
+pub(crate) fn hash_request(r: &Request) -> Result<String, StorageError> {
     Ok(compute_content_hash(&RequestHashPayload {
         id: r.id,
         collection_id: r.collection_id,

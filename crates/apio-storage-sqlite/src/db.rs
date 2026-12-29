@@ -1,6 +1,6 @@
 use crate::blobs::{BlobMeta, BlobRangeSlice, DEFAULT_CHUNK_SIZE};
 use crate::error::StorageError;
-use apio_domain::{BlobId, ClientId, ThemePreference};
+use apio_domain::{BlobId, ClientId, KeyboardShortcuts, ThemePreference};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -15,11 +15,18 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_initial_schema",
-    sql: include_str!("../migrations/0001_initial_schema.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_initial_schema",
+        sql: include_str!("../migrations/0001_initial_schema.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_edit_history_cursors",
+        sql: include_str!("../migrations/0002_edit_history_cursors.sql"),
+    },
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelocationReport {
@@ -185,6 +192,34 @@ impl SqliteDatabase {
                  VALUES ('theme', ?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
                 params![serde_json::to_string(&theme)?, Utc::now().to_rfc3339()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn get_shortcuts(&self) -> Result<KeyboardShortcuts, StorageError> {
+        self.with_conn(|conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT value_json FROM app_settings WHERE key = 'keyboard_shortcuts'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match raw {
+                Some(v) => Ok(serde_json::from_str(&v)?),
+                None => Ok(KeyboardShortcuts::default()),
+            }
+        })
+    }
+
+    pub fn save_shortcuts(&self, shortcuts: &KeyboardShortcuts) -> Result<(), StorageError> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO app_settings (key, value_json, updated_at)
+                 VALUES ('keyboard_shortcuts', ?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                params![serde_json::to_string(shortcuts)?, Utc::now().to_rfc3339()],
             )?;
             Ok(())
         })

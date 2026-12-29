@@ -586,4 +586,62 @@ pub struct RequestDocument {
     pub save_state: EntitySaveState,
     pub project_name: String,
     pub collection_name: String,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UndoRedoState {
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UncommittedDraftSummary {
+    pub entity_type: EntityKind,
+    #[ts(type = "string")]
+    pub entity_id: Uuid,
+    pub name: String,
+    pub project_id: ProjectId,
+    pub project_name: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// User-configurable desktop keyboard shortcuts (persisted in SQLite `app_settings`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct KeyboardShortcuts {
+    pub new_project: String,
+    pub new_collection: String,
+    pub new_request: String,
+    pub save: String,
+    pub save_as: String,
+    pub next_tab: String,
+    pub prev_tab: String,
+    pub close_tab: String,
+    pub send_request: String,
+    pub undo: String,
+    pub redo: String,
+    pub toggle_history: String,
+    pub open_settings: String,
+}
+
+impl Default for KeyboardShortcuts {
+    fn default() -> Self {
+        Self {
+            new_project: "Ctrl+Shift+P".to_string(),
+            new_collection: "Ctrl+Shift+N".to_string(),
+            new_request: "Ctrl+N".to_string(),
+            save: "Ctrl+S".to_string(),
+            save_as: "Ctrl+Shift+S".to_string(),
+            next_tab: "Ctrl+Tab".to_string(),
+            prev_tab: "Ctrl+Shift+Tab".to_string(),
+            close_tab: "Ctrl+W".to_string(),
+            send_request: "Ctrl+Enter".to_string(),
+            undo: "Ctrl+Z".to_string(),
+            redo: "Ctrl+Shift+Z".to_string(),
+            toggle_history: "Ctrl+J".to_string(),
+            open_settings: "Ctrl+,".to_string(),
+        }
+    }
+}
+

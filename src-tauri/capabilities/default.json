@@ -4,6 +4,8 @@
   "description": "Default capability for ApiOTeam main desktop window",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy"
   ]
 }

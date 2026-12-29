@@ -7,7 +7,9 @@ pub mod blobs;
 pub mod bootstrap;
 pub mod db;
 pub mod error;
+pub mod history;
 pub mod repos;
+pub mod repos_phase2;
 
 pub use blobs::{BlobMeta, BlobRangeSlice, DEFAULT_CHUNK_SIZE};
 pub use bootstrap::{BootstrapConfig, ResolvedDatabaseLocation};
